@@ -1,0 +1,99 @@
+from functools import lru_cache
+from urllib.parse import quote_plus
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """应用全局强类型配置."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # 基础应用信息
+    APP_NAME: str = "CS-Mentor"
+    APP_ENV: str = "development"
+    DEBUG: bool = True
+    API_V1_PREFIX: str = "/api/v1"
+
+    # JWT 认证
+    SECRET_KEY: str = "change-this-to-a-secure-random-secret-key-at-least-32-chars"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
+    JWT_ALGORITHM: str = "HS256"
+
+    # PostgreSQL + pgvector (默认 5433 避免与本机已有 5432 PostgreSQL 服务冲突)
+    POSTGRES_HOST: str = "127.0.0.1"
+    POSTGRES_PORT: int = 5433
+    POSTGRES_USER: str = "cs_mentor"
+    POSTGRES_PASSWORD: str = "cs_mentor_dev"
+    POSTGRES_DB: str = "cs_mentor"
+
+    # Redis
+    REDIS_URL: str = "redis://127.0.0.1:6379/0"
+
+    # Chat LLM (OpenAI 兼容接口: DeepSeek / 硅基流动 / 阿里百炼 / OpenAI)
+    LLM_API_KEY: str = ""
+    LLM_BASE_URL: str = "https://api.siliconflow.cn/v1"
+    LLM_MODEL: str = "Qwen/Qwen2.5-72B-Instruct"
+    LLM_TEMPERATURE: float = 0.2
+
+    # Embedding 模型 (独立配置，支持 DeepSeek + 硅基流动/百炼 组合)
+    EMBEDDING_API_KEY: str = ""
+    EMBEDDING_BASE_URL: str = "https://api.siliconflow.cn/v1"
+    EMBEDDING_MODEL: str = "BAAI/bge-m3"
+    EMBEDDING_DIM: int = 1024
+
+    # Rerank 模型 (可选)
+    RERANK_ENABLED: bool = True
+    RERANK_API_KEY: str = ""
+    RERANK_BASE_URL: str = "https://api.siliconflow.cn/v1"
+    RERANK_MODEL: str = "BAAI/bge-reranker-v2-m3"
+
+    @property
+    def sqlalchemy_database_uri(self) -> str:
+        pwd = quote_plus(self.POSTGRES_PASSWORD)
+        return (
+            f"postgresql+asyncpg://{self.POSTGRES_USER}:{pwd}"
+            f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        )
+
+    @property
+    def psycopg_database_uri(self) -> str:
+        """供 LangGraph AsyncPostgresSaver 使用的 psycopg v3 连接串."""
+        pwd = quote_plus(self.POSTGRES_PASSWORD)
+        return (
+            f"postgresql://{self.POSTGRES_USER}:{pwd}"
+            f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        )
+
+    @property
+    def effective_embedding_api_key(self) -> str:
+        return (self.EMBEDDING_API_KEY or self.LLM_API_KEY).strip()
+
+    @property
+    def effective_rerank_api_key(self) -> str:
+        return (self.RERANK_API_KEY or self.EMBEDDING_API_KEY or self.LLM_API_KEY).strip()
+
+    @property
+    def has_llm_key(self) -> bool:
+        return bool(self.LLM_API_KEY and self.LLM_API_KEY.strip())
+
+    @property
+    def has_embedding_key(self) -> bool:
+        return bool(self.effective_embedding_api_key)
+
+    @property
+    def has_rerank_key(self) -> bool:
+        return bool(self.RERANK_ENABLED and self.effective_rerank_api_key)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

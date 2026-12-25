@@ -1,0 +1,51 @@
+from fastapi import APIRouter
+
+from app.api.deps import CurrentUser, DbSession
+from app.repositories.user_repo import UserRepository
+from app.schemas.auth import UserRead
+from app.schemas.profile import (
+    LearnerProfileRead,
+    LearnerProfileUpdate,
+    ProfileOverviewResponse,
+)
+
+router = APIRouter(prefix="/profile", tags=["学习画像与掌握度总览 (Profile)"])
+
+
+@router.get(
+    "",
+    response_model=ProfileOverviewResponse,
+    summary="获取当前用户长期学习画像与学科掌握度总览",
+)
+async def get_my_profile(
+    current_user: CurrentUser,
+    session: DbSession,
+) -> ProfileOverviewResponse:
+    repo = UserRepository(session)
+    profile = await repo.get_or_create_profile(current_user.id)
+    total_nodes, practiced_nodes, subject_stats = await repo.get_mastery_stats(current_user.id)
+    return ProfileOverviewResponse(
+        user=UserRead.model_validate(current_user),
+        profile=LearnerProfileRead.model_validate(profile),
+        total_knowledge_nodes=total_nodes,
+        practiced_knowledge_nodes=practiced_nodes,
+        subject_stats=subject_stats,
+    )
+
+
+@router.patch(
+    "",
+    response_model=LearnerProfileRead,
+    summary="更新目标岗位、每周可投入时长、学习目标与偏好设置",
+)
+async def update_my_profile(
+    payload: LearnerProfileUpdate,
+    current_user: CurrentUser,
+    session: DbSession,
+) -> LearnerProfileRead:
+    repo = UserRepository(session)
+    profile = await repo.get_or_create_profile(current_user.id)
+    updates = payload.model_dump(exclude_unset=True)
+    if updates:
+        profile = await repo.update_profile(profile, updates)
+    return LearnerProfileRead.model_validate(profile)
