@@ -1,15 +1,30 @@
 from fastapi import APIRouter
+from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DbSession
+from app.models.mastery import UserKnowledgeMastery
 from app.repositories.user_repo import UserRepository
 from app.schemas.auth import UserRead
 from app.schemas.profile import (
+    KnowledgeMasteryRead,
     LearnerProfileRead,
     LearnerProfileUpdate,
     ProfileOverviewResponse,
 )
 
 router = APIRouter(prefix="/profile", tags=["学习画像与掌握度总览 (Profile)"])
+
+
+@router.get("/mastery", response_model=list[KnowledgeMasteryRead], summary="查看知识点掌握度与复习时间")
+async def get_node_mastery(
+    current_user: CurrentUser, session: DbSession
+) -> list[KnowledgeMasteryRead]:
+    rows = await session.scalars(
+        select(UserKnowledgeMastery)
+        .where(UserKnowledgeMastery.user_id == current_user.id)
+        .order_by(UserKnowledgeMastery.last_practiced_at.desc().nulls_last())
+    )
+    return [KnowledgeMasteryRead.model_validate(row) for row in rows]
 
 
 @router.get(

@@ -1,0 +1,230 @@
+import json
+from operator import add
+from typing import Annotated, Any, Literal, TypedDict
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.constants import END, START
+from langgraph.graph import StateGraph
+from langgraph.types import interrupt
+
+from app.agents.checkpointer import get_checkpointer
+from app.core.config import settings
+from app.core.llm import get_chat_model
+from app.schemas.plan import LLMPlanDraft, LLMPlanItem
+
+
+class CandidateNodeInfo(TypedDict):
+    code: str
+    name: str
+    subject: str
+    difficulty: int
+    prerequisites: list[str]
+
+
+class PlannerState(TypedDict, total=False):
+    learning_goal: str
+    target_weeks: int
+    weekly_hours: int
+    learner_profile: dict[str, Any]
+    candidate_nodes: list[CandidateNodeInfo]
+
+    #循环演化状态
+    version: int
+    draft_plan: dict[str, Any]
+    approved: bool
+    feedback: str | None
+    feedback_history: Annotated[list[dict[str, Any]], add]
+
+
+_PLANNER_SYSTEM_PROMPT = """你是 CS-Mentor（计算机专业自适应学习规划导师）。
+请根据学生的学习画像、目标周数、每周可投入时长以及候选知识点清单，制定循序渐进的个性化学习计划。
+
+必须严格遵守以下硬性约束：
+1. items 中的每个 node_code 必须原样取自给定的【候选知识点清单】，严禁编造或重复。
+2. 每个计划项的 week_number 必须在 1 到 target_weeks 之间，按学习先后顺序排列。
+3. 必须尊重前置依赖（prerequisites）：前置知识点必须排在依赖它的进阶知识点之前或同一周更早位置。
+4. 每周各计划项的 estimated_hours 之和应贴合学生的 weekly_hours（每周可投入学时）。
+5. 如果提供了【上一版计划草稿】与【学生修改意见】，请在上一版基础上针对修改意见精准调整。"""
+
+
+def _build_fallback_draft(
+        candidate_nodes: list[CandidateNodeInfo],
+        *,
+        learning_goal: str,
+        target_weeks: int,
+        weekly_hours: int,
+        feedback: str | None,
+) -> LLMPlanDraft:
+    """当未配置 LLM_API_KEY 时的离线规则兜底（供本地无 Key 联调与自动化测试使用）."""
+    if not candidate_nodes:
+        raise ValueError("候选知识点清单不能为空")
+
+    sorted_nodes = sorted(candidate_nodes, key=lambda n: (n["difficulty"], n["code"]))
+    selected = sorted_nodes[: min(len(sorted_nodes), max(2, target_weeks * 2))]
+    hours_per_item = round(max(1.0, (target_weeks * weekly_hours) / len(selected)), 1)
+
+    items: list[LLMPlanItem] = []
+    for idx, node in enumerate(selected):
+        week = min(target_weeks, (idx * target_weeks) // len(selected) + 1)
+        items.append(
+            LLMPlanItem(
+                node_code=node["code"],
+                week_number=week,
+                estimated_hours=hours_per_item,
+                target_mastery=0.8,
+                reason=f"夯实 {node['subject']} 核心考点「{node['name']}」（难度 {node['difficulty']}）",
+                learning_objectives=[
+                    f"掌握 {node['name']} 的核心原理与常见追问",
+                    f"完成 {node['name']} 配套练习并达到 80% 掌握度",
+                ],
+            )
+        )
+
+    summary = f"围绕目标「{learning_goal}」规划 {target_weeks} 周学习路径（每周约 {weekly_hours} 小时）。"
+    if feedback:
+        summary += f" 已根据反馈调整：{feedback}"
+
+    return LLMPlanDraft(
+        title=f"{target_weeks} 周计算机核心能力冲刺计划",
+        goal_summary=summary,
+        items=items,
+    )
+
+
+def _sanitize_draft(
+        draft: LLMPlanDraft,
+        candidate_nodes: list[CandidateNodeInfo],
+        target_weeks: int,
+) -> LLMPlanDraft:
+    """二次校验大模型输出：剔除幻觉 node_code，并将 week_number 限制在 1..target_weeks."""
+    valid_codes = {node["code"] for node in candidate_nodes}
+    seen_codes: set[str] = set()
+    clean_items: list[LLMPlanItem] = []
+
+    for item in draft.items:
+        if item.node_code not in valid_codes or item.node_code in seen_codes:
+            continue
+        seen_codes.add(item.node_code)
+        clamped_week = min(target_weeks, max(1, item.week_number))
+        clean_items.append(item.model_copy(update={"week_number": clamped_week}))
+
+    if not clean_items:
+        raise ValueError("大模型生成的计划项均不在候选知识点清单内")
+
+    return draft.model_copy(update={"items": clean_items})
+
+
+async def generate_plan(state: PlannerState) -> dict[str, Any]:
+    """Planner 核心节点：生成初版学习计划，或根据 HITL 反馈重排计划."""
+    version = state.get("version", 1)
+    learning_goal = state.get("learning_goal") or "系统掌握计算机核心高频考点与 Agent 工程实战"
+    target_weeks = state.get("target_weeks", 4)
+    weekly_hours = state.get("weekly_hours", 15)
+    learner_profile = state.get("learner_profile") or {}
+    candidate_nodes = state.get("candidate_nodes") or []
+    previous_draft = state.get("draft_plan")
+    feedback = state.get("feedback")
+
+    if not candidate_nodes:
+        raise ValueError("PlannerState 缺少候选知识点 candidate_nodes")
+
+    if not settings.has_llm_key:
+        draft = _build_fallback_draft(
+            candidate_nodes,
+            learning_goal=learning_goal,
+            target_weeks=target_weeks,
+            weekly_hours=weekly_hours,
+            feedback=feedback,
+        )
+    else:
+        user_sections = [
+            f"【学习目标】\n{learning_goal}",
+            f"【计划周期】共 {target_weeks} 周，每周可投入 {weekly_hours} 小时",
+            f"【学生画像】\n{json.dumps(learner_profile, ensure_ascii=False, indent=2)}",
+            f"【候选知识点清单（只能从中选择 node_code）】\n{json.dumps(candidate_nodes, ensure_ascii=False, indent=2)}",
+        ]
+        if previous_draft and feedback:
+            user_sections.append(
+                f"【上一版计划草稿（第 {version - 1} 版）】\n"
+                f"{json.dumps(previous_draft, ensure_ascii=False, indent=2)}"
+            )
+            user_sections.append(f"【学生本次打回修改意见】\n{feedback}")
+
+        llm = get_chat_model(temperature=0.2, streaming=False)
+        structured_llm = llm.with_structured_output(LLMPlanDraft, method="function_calling")
+        raw_draft = await structured_llm.ainvoke(
+            [
+                SystemMessage(content=_PLANNER_SYSTEM_PROMPT),
+                HumanMessage(content="\n\n".join(user_sections)),
+            ]
+        )
+        draft = _sanitize_draft(raw_draft, candidate_nodes, target_weeks)
+
+    return {
+        "version": version,
+        "draft_plan": draft.model_dump(),
+        "approved": False,
+    }
+
+
+async def human_review(state: PlannerState) -> dict[str, Any]:
+    current_version = state.get("version", 1)
+
+    #暂停点
+    decision = interrupt(
+        {
+            "version": current_version,
+            "draft_plan": state["draft_plan"],
+        }
+    )
+    #等待command
+    approved = bool(decision.get("approved", False))
+    raw_feedback = decision.get("feedback")
+    feedback = str(raw_feedback).strip() if raw_feedback else None
+
+    if approved:
+        return {
+            "approved": True,
+            "feedback": feedback,
+        }
+
+    history = [{"version": current_version, "feedback": feedback}]
+    return {
+        "approved": False,
+        "feedback": feedback,
+        "feedback_history": history,
+        "version": current_version + 1,
+    }
+
+
+def route_after_review(state: PlannerState) -> Literal["generate_plan", "__end__"]:
+    if state.get("approved"):
+        return END
+    return "generate_plan"
+
+
+#组装图
+_compiled_planner_graph = None
+
+
+def build_planner_graph(checkpoint: BaseCheckpointSaver | None = None):
+    builder = StateGraph(PlannerState)
+
+    builder.add_node("generate_plan", generate_plan)
+    builder.add_node("human_review", human_review)
+
+    builder.add_edge(START, "generate_plan")
+    builder.add_edge("generate_plan", "human_review")
+    builder.add_conditional_edges("human_review", route_after_review)
+
+    saver = get_checkpointer() if checkpoint is None else checkpoint
+    return builder.compile(checkpointer=saver)
+
+
+def get_planner_graph():
+    global _compiled_planner_graph
+    saver = get_checkpointer()
+    if _compiled_planner_graph is None or _compiled_planner_graph.checkpointer is not saver:
+        _compiled_planner_graph = build_planner_graph(saver)
+    return _compiled_planner_graph

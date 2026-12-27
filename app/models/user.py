@@ -9,6 +9,8 @@ from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from app.models.mastery import UserKnowledgeMastery
+    from app.models.plan import LearningPlan
+    from app.models.quiz import QuizAttempt
 
 
 class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -27,6 +29,16 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     masteries: Mapped[list["UserKnowledgeMastery"]] = relationship(
         "UserKnowledgeMastery",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    learning_plans: Mapped[list["LearningPlan"]] = relationship(
+        "LearningPlan",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    quiz_attempts: Mapped[list["QuizAttempt"]] = relationship(
+        "QuizAttempt",
         back_populates="user",
         cascade="all, delete-orphan",
     )

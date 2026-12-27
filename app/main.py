@@ -1,10 +1,11 @@
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 
+from app.agents.checkpointer import close_checkpointer, init_checkpointer
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.database import engine
@@ -14,9 +15,12 @@ from app.playground import router as playground_router
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    yield
-    await close_redis()
-    await engine.dispose()
+    async with AsyncExitStack() as stack:
+        stack.push_async_callback(engine.dispose)
+        stack.push_async_callback(close_redis)
+        await init_checkpointer()
+        stack.push_async_callback(close_checkpointer)
+        yield
 
 
 def create_app() -> FastAPI:

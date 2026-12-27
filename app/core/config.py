@@ -37,14 +37,14 @@ class Settings(BaseSettings):
 
     # Chat LLM (OpenAI 兼容接口: DeepSeek / 硅基流动 / 阿里百炼 / OpenAI)
     LLM_API_KEY: str = ""
-    LLM_BASE_URL: str = "https://api.siliconflow.cn/v1"
-    LLM_MODEL: str = "Qwen/Qwen2.5-72B-Instruct"
+    LLM_BASE_URL: str = "https://api.deepseek.com/v1"
+    LLM_MODEL: str = "deepseek-chat"
     LLM_TEMPERATURE: float = 0.2
 
     # Embedding 模型 (独立配置，支持 DeepSeek + 硅基流动/百炼 组合)
     EMBEDDING_API_KEY: str = ""
-    EMBEDDING_BASE_URL: str = "https://api.siliconflow.cn/v1"
-    EMBEDDING_MODEL: str = "BAAI/bge-m3"
+    EMBEDDING_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    EMBEDDING_MODEL: str = "text-embedding-v3"
     EMBEDDING_DIM: int = 1024
 
     # Rerank 模型 (可选)

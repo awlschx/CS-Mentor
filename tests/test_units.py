@@ -1,8 +1,10 @@
 import uuid
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 
+from app.core.config import settings
 from app.core.llm import build_deterministic_embedding
 from app.core.security import (
     create_access_token,
@@ -123,12 +125,18 @@ async def test_rule_rewrite_and_reranker() -> None:
         recall_sources=["vector", "fts"],
     )
 
-    ranked, _ = await rerank_candidates(
-        query="InnoDB 幻读怎么解决",
-        keywords=rw.keywords,
-        candidates=[c_irrelevant, c_relevant],
-        top_k=2,
-        enabled=True,
-    )
+    with (
+        patch.object(settings, "RERANK_API_KEY", ""),
+        patch.object(settings, "EMBEDDING_API_KEY", ""),
+        patch.object(settings, "LLM_API_KEY", ""),
+    ):
+        ranked, mode = await rerank_candidates(
+            query="InnoDB 幻读怎么解决",
+            keywords=rw.keywords,
+            candidates=[c_irrelevant, c_relevant],
+            top_k=2,
+            enabled=True,
+        )
+    assert mode == "lexical_rrf_fusion"
     assert ranked[0].chunk_id == c_relevant.chunk_id
     assert ranked[0].rerank_score > ranked[1].rerank_score

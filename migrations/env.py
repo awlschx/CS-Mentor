@@ -17,12 +17,27 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
+# 忽略 LangGraph AsyncPostgresSaver 自动维护的 checkpoint 系列表，防止 autogenerate 误删
+_LANGGRAPH_INTERNAL_TABLES = {
+    "checkpoints",
+    "checkpoint_blobs",
+    "checkpoint_writes",
+    "checkpoint_migrations",
+}
+
+
+def include_object(object_, name, type_, reflected, compare_to):  # noqa: ANN001, ARG001
+    if type_ == "table" and name in _LANGGRAPH_INTERNAL_TABLES:
+        return False
+    return True
+
 
 def run_migrations_offline() -> None:
     url = config.get_main_option("sqlalchemy.url")
     context.configure(
         url=url,
         target_metadata=target_metadata,
+        include_object=include_object,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
@@ -31,7 +46,11 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata)
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        include_object=include_object,
+    )
     with context.begin_transaction():
         context.run_migrations()
 

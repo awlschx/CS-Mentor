@@ -38,6 +38,18 @@ class SubjectMasteryStat(BaseModel):
     avg_mastery: float
 
 
+class KnowledgeMasteryRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    knowledge_node_id: uuid.UUID
+    mastery_score: float
+    confidence: float
+    practice_count: int
+    common_misconceptions: list[str]
+    last_practiced_at: datetime | None
+    next_review_at: datetime | None
+
+
 class ProfileOverviewResponse(BaseModel):
     user: UserRead
     profile: LearnerProfileRead

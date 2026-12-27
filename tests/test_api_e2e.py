@@ -1,10 +1,12 @@
 import json
 import uuid
+from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
+from app.core.config import settings
 from app.core.database import engine
 from app.main import app
 
@@ -99,14 +101,17 @@ async def test_phase1_end_to_end_flow() -> None:
         assert "llm_agent" in tree_body["subjects"]
         assert "database" in tree_body["subjects"]
 
-        # 5. 自定义 Markdown 文档入库与哈希幂等去重
+        # 5. 自定义 Markdown 文档入库（force_reindex 保证多次运行测试幂等）与哈希去重验证
         custom_doc = {
             "title": "Redis 渐进式 Rehash 核心笔记",
             "subject": "dsa",
             "knowledge_node_code": "dsa.hash_table",
             "content": "# Redis 字典扩容\n\n## 渐进式 Rehash 步骤\n\n同时维护 ht[0] 与 ht[1] 两张哈希表，将迁移开销分摊到每次增删改查操作中，避免单线程阻塞。",
         }
-        doc_resp_1 = await client.post("/api/v1/knowledge/documents", json=custom_doc)
+        doc_resp_1 = await client.post(
+            "/api/v1/knowledge/documents",
+            json={**custom_doc, "force_reindex": True},
+        )
         assert doc_resp_1.status_code == 201
         assert doc_resp_1.json()["deduplicated"] is False
 
@@ -162,5 +167,95 @@ async def test_phase1_end_to_end_flow() -> None:
                 tokens.append(json.loads(line[6:])["content"])
         full_answer = "".join(tokens)
         assert len(full_answer) > 30
+
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_phase2_planner_hitl_postgres_e2e_flow() -> None:
+    """在真实 PostgreSQL + AsyncPostgresSaver 下验证 Planner 生成草稿 -> 打回重排 -> 确认生效 -> 查询当前计划闭环."""
+    if not await _is_postgres_ready():
+        pytest.skip("PostgreSQL (pgvector) 实例未启动，跳过端到端数据库集成测试")
+
+    unique_suffix = uuid.uuid4().hex[:8]
+    email = f"planner_{unique_suffix}@csmentor.dev"
+    username = f"planner_{unique_suffix}"
+    password = "Password123!"
+
+    with patch.object(settings, "LLM_API_KEY", ""):
+        async with app.router.lifespan_context(app):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+                await client.post("/api/v1/knowledge/seed")
+
+                reg_resp = await client.post(
+                    "/api/v1/auth/register",
+                    json={
+                        "email": email,
+                        "username": username,
+                        "password": password,
+                        "target_role": "Agent 开发工程师",
+                    },
+                )
+                assert reg_resp.status_code == 201
+                headers = {"Authorization": f"Bearer {reg_resp.json()['access_token']}"}
+
+                # 1. 尚未确认任何计划时 /plans/current 返回 404
+                curr_404 = await client.get("/api/v1/plans/current", headers=headers)
+                assert curr_404.status_code == 404
+
+                # 2. 生成初版计划草稿 (v1, status=draft)
+                gen_resp = await client.post(
+                    "/api/v1/plans/generate",
+                    headers=headers,
+                    json={"learning_goal": "4周掌握 LangGraph 与数据库核心考点", "target_weeks": 3},
+                )
+                assert gen_resp.status_code == 201
+                draft_v1 = gen_resp.json()
+                plan_id = draft_v1["id"]
+                assert draft_v1["status"] == "draft"
+                assert draft_v1["version"] == 1
+                assert len(draft_v1["items"]) >= 2
+
+                # 3. 人工打回重排 -> 从 PostgreSQL Checkpoint 恢复并生成 v2 草稿
+                revise_resp = await client.post(
+                    f"/api/v1/plans/{plan_id}/review",
+                    headers=headers,
+                    json={"approved": False, "feedback": "请把第一周节奏放缓并突出 MVCC"},
+                )
+                assert revise_resp.status_code == 200
+                draft_v2 = revise_resp.json()
+                assert draft_v2["status"] == "draft"
+                assert draft_v2["version"] == 2
+                assert draft_v2["feedback_history"] == [
+                    {"version": 1, "feedback": "请把第一周节奏放缓并突出 MVCC"}
+                ]
+                assert "请把第一周节奏放缓并突出 MVCC" in draft_v2["goal_summary"]
+
+                # 4. 人工确认通过 -> status 变为 active
+                approve_resp = await client.post(
+                    f"/api/v1/plans/{plan_id}/review",
+                    headers=headers,
+                    json={"approved": True, "feedback": "排期合理，确认执行"},
+                )
+                assert approve_resp.status_code == 200
+                active_plan = approve_resp.json()
+                assert active_plan["status"] == "active"
+                assert active_plan["version"] == 2
+                assert active_plan["confirmed_at"] is not None
+
+                # 5. 已生效计划再次调用 /review 返回 409
+                conflict_resp = await client.post(
+                    f"/api/v1/plans/{plan_id}/review",
+                    headers=headers,
+                    json={"approved": True},
+                )
+                assert conflict_resp.status_code == 409
+
+                # 6. 查询 /plans/current 返回刚确认生效的 v2 计划
+                curr_200 = await client.get("/api/v1/plans/current", headers=headers)
+                assert curr_200.status_code == 200
+                assert curr_200.json()["id"] == plan_id
+                assert curr_200.json()["version"] == 2
 
     await engine.dispose()
