@@ -7,11 +7,22 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.constants import END, START
 from langgraph.graph import StateGraph
 from langgraph.types import interrupt
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.checkpointer import get_checkpointer
 from app.core.config import settings
 from app.core.llm import get_chat_model
 from app.schemas.plan import LLMPlanDraft, LLMPlanItem
+
+
+class _RawLLMPlanDraft(BaseModel):
+    """供大模型 Function Calling 解析的宽松草稿模型（交由 _sanitize_draft 去重与过滤幻觉节点）."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    title: str = Field(min_length=1, max_length=200)
+    goal_summary: str = Field(min_length=1)
+    items: list[LLMPlanItem] = Field(min_length=1, description="按学习顺序排列的计划项，node_code 不可重复")
 
 
 class CandidateNodeInfo(TypedDict):
@@ -93,11 +104,11 @@ def _build_fallback_draft(
 
 
 def _sanitize_draft(
-        draft: LLMPlanDraft,
+        draft: LLMPlanDraft | _RawLLMPlanDraft,
         candidate_nodes: list[CandidateNodeInfo],
         target_weeks: int,
 ) -> LLMPlanDraft:
-    """二次校验大模型输出：剔除幻觉 node_code，并将 week_number 限制在 1..target_weeks."""
+    """二次校验大模型输出：剔除幻觉与重复 node_code，并将 week_number 限制在 1..target_weeks."""
     valid_codes = {node["code"] for node in candidate_nodes}
     seen_codes: set[str] = set()
     clean_items: list[LLMPlanItem] = []
@@ -112,7 +123,11 @@ def _sanitize_draft(
     if not clean_items:
         raise ValueError("大模型生成的计划项均不在候选知识点清单内")
 
-    return draft.model_copy(update={"items": clean_items})
+    return LLMPlanDraft(
+        title=draft.title,
+        goal_summary=draft.goal_summary,
+        items=clean_items,
+    )
 
 
 async def generate_plan(state: PlannerState) -> dict[str, Any]:
@@ -152,7 +167,7 @@ async def generate_plan(state: PlannerState) -> dict[str, Any]:
             user_sections.append(f"【学生本次打回修改意见】\n{feedback}")
 
         llm = get_chat_model(temperature=0.2, streaming=False)
-        structured_llm = llm.with_structured_output(LLMPlanDraft, method="function_calling")
+        structured_llm = llm.with_structured_output(_RawLLMPlanDraft, method="function_calling")
         raw_draft = await structured_llm.ainvoke(
             [
                 SystemMessage(content=_PLANNER_SYSTEM_PROMPT),

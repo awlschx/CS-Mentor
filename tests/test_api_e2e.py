@@ -8,6 +8,7 @@ from sqlalchemy import text
 
 from app.core.config import settings
 from app.core.database import engine
+from app.core.redis import close_redis
 from app.main import app
 
 
@@ -168,6 +169,7 @@ async def test_phase1_end_to_end_flow() -> None:
         full_answer = "".join(tokens)
         assert len(full_answer) > 30
 
+    await close_redis()
     await engine.dispose()
 
 
@@ -255,7 +257,64 @@ async def test_phase2_planner_hitl_postgres_e2e_flow() -> None:
                 # 6. 查询 /plans/current 返回刚确认生效的 v2 计划
                 curr_200 = await client.get("/api/v1/plans/current", headers=headers)
                 assert curr_200.status_code == 200
-                assert curr_200.json()["id"] == plan_id
-                assert curr_200.json()["version"] == 2
+                curr_plan = curr_200.json()
+                assert curr_plan["id"] == plan_id
+                assert curr_plan["version"] == 2
 
+                # 7. 串联 Quiz 出题 -> 作答判卷 -> 掌握度账本 (/profile/mastery) 与计划状态更新闭环
+                first_item = curr_plan["items"][0]
+                tree_resp = await client.get("/api/v1/knowledge/tree")
+                assert tree_resp.status_code == 200
+
+                def _find_code(nodes: list[dict], target_id: str) -> str | None:
+                    for n in nodes:
+                        if n["id"] == target_id:
+                            return n["code"]
+                        found = _find_code(n.get("children", []), target_id)
+                        if found:
+                            return found
+                    return None
+
+                target_code = _find_code(tree_resp.json()["tree"], first_item["knowledge_node_id"])
+                assert target_code is not None
+
+                quiz_gen = await client.post(
+                    "/api/v1/quizzes/generate",
+                    headers=headers,
+                    json={
+                        "knowledge_node_code": target_code,
+                        "question_type": "single_choice",
+                        "plan_item_id": first_item["id"],
+                    },
+                )
+                assert quiz_gen.status_code == 201
+                question_body = quiz_gen.json()
+                assert "reference_answer" not in question_body
+                assert len(question_body["options"]) == 4
+
+                quiz_sub = await client.post(
+                    f"/api/v1/quizzes/{question_body['id']}/submit",
+                    headers=headers,
+                    json={
+                        "user_answer": "A",
+                        "plan_id": plan_id,
+                        "time_spent_seconds": 18,
+                    },
+                )
+                assert quiz_sub.status_code == 200
+                eval_body = quiz_sub.json()
+                assert eval_body["score"] == 100.0
+                assert eval_body["mastery_after"] > eval_body["mastery_before"]
+                assert "reference_answer" in eval_body
+
+                mastery_resp = await client.get("/api/v1/profile/mastery", headers=headers)
+                assert mastery_resp.status_code == 200
+                mastery_rows = mastery_resp.json()
+                assert any(
+                    row["knowledge_node_id"] == first_item["knowledge_node_id"]
+                    and row["mastery_score"] == eval_body["mastery_after"]
+                    for row in mastery_rows
+                )
+
+    await close_redis()
     await engine.dispose()

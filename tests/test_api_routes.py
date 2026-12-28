@@ -79,6 +79,26 @@ async def test_fastapi_routes_auth_profile_rag_and_sse_contract() -> None:
             assert pg_resp.status_code == 200
             assert "CS-Mentor · Phase 1 开发者流式调试台" in pg_resp.text
 
+            # 1.1 前端静态托管与 SPA 路由回退（/、/planner、静态资源与未知 /api 404 隔离）
+            if (app_root_dist := __import__("app.main", fromlist=["_FRONTEND_DIST"])._FRONTEND_DIST / "index.html").is_file():
+                root_resp = await client.get("/")
+                assert root_resp.status_code == 200
+                assert "text/html" in root_resp.headers["content-type"]
+                assert '<div id="root"></div>' in root_resp.text
+                assert app_root_dist.name == "index.html"
+
+                spa_resp = await client.get("/planner")
+                assert spa_resp.status_code == 200
+                assert '<div id="root"></div>' in spa_resp.text
+
+                svg_resp = await client.get("/brand.svg")
+                assert svg_resp.status_code == 200
+                assert "svg" in svg_resp.headers["content-type"]
+
+            missing_api = await client.get("/api/v1/does-not-exist")
+            assert missing_api.status_code == 404
+            assert missing_api.headers["content-type"].startswith("application/json")
+
             # 2. 未携带 JWT 访问受保护接口返回 401
             unauth_resp = await client.get("/api/v1/auth/me")
             assert unauth_resp.status_code == 401

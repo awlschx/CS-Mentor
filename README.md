@@ -44,12 +44,18 @@ uv run alembic upgrade head
 uv run python main.py
 ```
 
-启动后在浏览器访问：
-- **可视化流式调试台（推荐）**：<http://127.0.0.1:8000/playground>  
-  （支持一键导入 CS 种子知识库、注册/登录更新学习画像、透视 Query 改写与 Vector+FTS 双路 RRF 重排得分、体验 SSE 打字机流式答疑）
+启动后在浏览器直接访问（FastAPI 已内置托管 `frontend/dist` 前端静态包，无需单独开两个终端）：
+- **React 自适应学习工作台（推荐）**：<http://127.0.0.1:8000>
+- **开发者流式调试台**：<http://127.0.0.1:8000/playground>
 - **Swagger 交互式接口文档**：<http://127.0.0.1:8000/docs>
 
-### 5. 运行自动化测试套件
+### 5. 前端开发模式（仅在修改前端源码需要实时热更新时使用）
+
+如果修改了 `frontend/src` 下的代码：
+- **单端口模式**：在 `frontend/` 下执行 `npm run build` 重新打包，刷新 `http://127.0.0.1:8000` 即可生效；
+- **HMR 热更新模式**：在 `frontend/` 下执行 `npm run dev`，访问 <http://127.0.0.1:5173>（Vite 会自动将 `/api` 代理到 `8000` 端口）。
+
+### 6. 运行自动化测试套件
 
 ```powershell
 uv run ruff check app tests scripts migrations
