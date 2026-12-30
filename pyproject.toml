@@ -13,6 +13,7 @@ dependencies = [
     "httpx>=0.28.0",
     "langchain-core>=0.3.25",
     "langchain-openai>=0.2.12",
+    "langfuse>=5.4.0",
     "langgraph>=0.2.60",
     "langgraph-checkpoint-postgres>=2.0.10",
     "pgvector>=0.3.6",

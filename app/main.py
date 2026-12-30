@@ -10,6 +10,7 @@ from app.agents.checkpointer import close_checkpointer, init_checkpointer
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.database import engine
+from app.core.observability import ObservabilityMiddleware
 from app.core.redis import close_redis
 from app.playground import router as playground_router
 
@@ -37,6 +38,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    application.add_middleware(ObservabilityMiddleware)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],

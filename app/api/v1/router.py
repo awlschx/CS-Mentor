@@ -5,6 +5,7 @@ from app.api.deps import DbSession
 from app.api.v1 import auth, interview, knowledge, learning, plan, profile, quiz
 from app.core.config import settings
 from app.core.llm import embedding_service
+from app.core.observability import is_langfuse_active, observability_registry
 from app.core.redis import ping_redis
 from app.models.knowledge import KbChunk, KbDocument, KnowledgeNode
 
@@ -64,9 +65,21 @@ async def system_health(session: DbSession) -> dict:
         "rerank_mode": (
             f"cloud ({settings.RERANK_MODEL})" if settings.has_rerank_key else "lexical_rrf_fusion"
         ),
+        "observability_mode": (
+            "langfuse + local_ring_buffer" if is_langfuse_active() else "local_ring_buffer"
+        ),
         "stats": {
             "knowledge_nodes": node_count,
             "kb_documents": doc_count,
             "kb_chunks": chunk_count,
         },
     }
+
+
+@api_router.get(
+    "/system/metrics",
+    tags=["系统监控 (System)"],
+    summary="查看 HTTP 请求 P95 延迟、大模型调用 Token 消耗与最近追踪记录",
+)
+async def system_metrics() -> dict:
+    return observability_registry.snapshot()

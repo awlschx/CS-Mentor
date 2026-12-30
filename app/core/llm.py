@@ -8,6 +8,7 @@ from langchain_core.messages import BaseMessage
 from langchain_openai import ChatOpenAI
 
 from app.core.config import settings
+from app.core.observability import build_llm_callbacks
 
 _TOKEN_PATTERN = re.compile(r"[a-zA-Z0-9_+#.-]+|[\u4e00-\u9fff]")
 
@@ -25,6 +26,7 @@ def get_chat_model(
         model=settings.LLM_MODEL,
         temperature=settings.LLM_TEMPERATURE if temperature is None else temperature,
         streaming=streaming,
+        callbacks=build_llm_callbacks(),
     )
 
 

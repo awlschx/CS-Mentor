@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     RERANK_BASE_URL: str = "https://api.siliconflow.cn/v1"
     RERANK_MODEL: str = "BAAI/bge-reranker-v2-m3"
 
+    # Agent 可观测性 (Langfuse 可选配置，未配置时使用本地内存环形指标面板)
+    LANGFUSE_PUBLIC_KEY: str = ""
+    LANGFUSE_SECRET_KEY: str = ""
+    LANGFUSE_HOST: str = "https://cloud.langfuse.com"
+
     @property
     def sqlalchemy_database_uri(self) -> str:
         pwd = quote_plus(self.POSTGRES_PASSWORD)
@@ -103,6 +108,15 @@ class Settings(BaseSettings):
     @property
     def has_rerank_key(self) -> bool:
         return bool(self.RERANK_ENABLED and self.effective_rerank_api_key)
+
+    @property
+    def has_langfuse_config(self) -> bool:
+        return bool(
+            self.LANGFUSE_PUBLIC_KEY
+            and self.LANGFUSE_PUBLIC_KEY.strip()
+            and self.LANGFUSE_SECRET_KEY
+            and self.LANGFUSE_SECRET_KEY.strip()
+        )
 
 
 @lru_cache
