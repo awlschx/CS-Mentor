@@ -2,7 +2,7 @@ from fastapi import APIRouter
 from sqlalchemy import func, select, text
 
 from app.api.deps import DbSession
-from app.api.v1 import auth, knowledge, learning, plan, profile, quiz
+from app.api.v1 import auth, interview, knowledge, learning, plan, profile, quiz
 from app.core.config import settings
 from app.core.llm import embedding_service
 from app.core.redis import ping_redis
@@ -15,6 +15,7 @@ api_router.include_router(knowledge.router)
 api_router.include_router(learning.router)
 api_router.include_router(plan.router)
 api_router.include_router(quiz.router)
+api_router.include_router(interview.router)
 
 
 @api_router.get(

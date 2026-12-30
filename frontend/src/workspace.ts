@@ -4,7 +4,7 @@ import { demoNodes, flattenTree, useDashboardDemoPlan, type PlanRead, type Study
 
 export interface SubjectStat { subject: string; total_nodes: number; practiced_nodes: number; avg_mastery: number }
 interface Overview {
-  profile: { target_role: string; weekly_hours: number; target_level: string; learning_goal: string | null }
+  profile: { target_role: string; weekly_hours: number; target_level: string; learning_goal: string | null; focus_subjects: string[] }
   total_knowledge_nodes: number
   practiced_knowledge_nodes: number
   subject_stats: SubjectStat[]
@@ -44,14 +44,10 @@ export function useWorkspace() {
   const week = planWeek(plan)
   const thisWeek = plan?.items.filter(item => item.week_number === week) || []
   const complete = thisWeek.filter(item => item.status === 'completed').length
-  let demoRole: string | undefined
-  if (demo) {
-    try { demoRole = JSON.parse(localStorage.getItem('csm.demo.profile') || '{}').target_role } catch { /* Default to the example profile. */ }
-  }
   return {
     plan, nodes, stats, records, week, thisWeek, complete,
     due: records.filter(record => record.next_review_at && new Date(record.next_review_at).getTime() <= Date.now()),
-    role: demo ? demoRole || 'Agent 应用工程师' : profile?.profile.target_role || '',
+    focusSubjects: profile?.profile.focus_subjects ?? [],
     error: !demo && (profileQuery.error || planQuery.error || tree.error || ledger.error),
     loading: enabled && [profileQuery, planQuery, tree, ledger].some(query => query.isPending),
     retry: () => Promise.all([profileQuery.refetch(), planQuery.refetch(), tree.refetch(), ledger.refetch()]),

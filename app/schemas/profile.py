@@ -7,6 +7,35 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.schemas.auth import UserRead
 
 
+class ResumeProjectItem(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=150, description="项目或实习经历名称")
+    role: str | None = Field(default=None, max_length=100, description="担任角色")
+    tech_stack: list[str] = Field(default_factory=list, description="该项目涉及的核心技术词")
+    summary: str = Field(min_length=1, max_length=600, description="核心工作内容与技术亮点")
+
+
+class ParsedResume(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    summary: str = Field(min_length=1, max_length=600, description="候选人技术背景整体摘要")
+    tech_stack: list[str] = Field(default_factory=list, description="去重后的核心技术栈")
+    projects: list[ResumeProjectItem] = Field(
+        default_factory=list, description="结构化项目经历列表"
+    )
+
+
+class ResumeParseRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    resume_text: str = Field(
+        min_length=10,
+        max_length=15000,
+        description="候选人粘贴的简历纯文本或 Markdown 内容",
+    )
+
+
 class LearnerProfileRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -17,6 +46,7 @@ class LearnerProfileRead(BaseModel):
     learning_goal: str | None
     focus_subjects: list[str]
     weakness_summary: str | None
+    resume_parsed_json: dict[str, Any] | None = None
     preferences: dict[str, Any]
     updated_at: datetime
 

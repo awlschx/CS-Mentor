@@ -56,9 +56,7 @@ class QuizRepository:
         source_chunk_ids: list[str],
         metadata_json: dict[str, Any] | None = None,
     ) -> QuizQuestion:
-        options_payload = (
-            [opt.model_dump() for opt in draft.options] if draft.options else None
-        )
+        options_payload = [opt.model_dump() for opt in draft.options] if draft.options else None
         question = QuizQuestion(
             knowledge_node_id=knowledge_node_id,
             created_by_user_id=created_by_user_id,

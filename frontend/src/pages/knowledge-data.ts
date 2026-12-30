@@ -61,7 +61,7 @@ const sampleTree: TopicTree = {
 }
 export function useTopicTree(demo: boolean) {
   return useQuery({
-    queryKey: ['tree', demo ? 'demo' : 'live'],
+    queryKey: demo ? ['tree', 'demo'] : ['tree'],
     queryFn: () => demo ? Promise.resolve(sampleTree) : api<TopicTree>('/knowledge/tree'),
   })
 }
@@ -132,6 +132,9 @@ export function ingestLocal(title: string, subject: string, code: string, conten
 export function retrieveLocal(query: string, subject?: string, code?: string): Retrieval {
   const start = performance.now()
   const words = [...new Set(query.toLowerCase().match(/[a-z0-9_+.-]+|[\u3400-\u9fff]/g) ?? [])]
+  // A technical term in a heading should outrank a passing mention in another course.
+  const terms = words.filter(word => word.length > 1)
+  const headingMatches = (path: string) => terms.filter(term => path.toLowerCase().includes(term)).length
   const items = localDocuments()
     .filter(d => (!subject || d.subject === subject) && (!code || code === d.knowledge_node_id))
     .flatMap(d => sections(d.content, d.title).map((section, i) => {
@@ -143,11 +146,11 @@ export function retrieveLocal(query: string, subject?: string, code?: string): R
       }
     }))
     .filter(item => item.rerank_score > 0)
-    .sort((a, b) => b.rerank_score - a.rerank_score)
+    .sort((a, b) => b.rerank_score - a.rerank_score || headingMatches(b.heading_path) - headingMatches(a.heading_path))
   return {
     items: items.slice(0, 4),
     debug: {
-      original_query: query, rewritten_query: query, extracted_keywords: words.filter(w => w.length > 1),
+      original_query: query, rewritten_query: query, extracted_keywords: terms,
       rewrite_mode: 'disabled', embedding_mode: '本地示例索引', rerank_mode: '本地词项匹配',
       vector_candidates: 0, fts_candidates: 0, evidence_sufficient: (items[0]?.rerank_score ?? 0) >= 0.25,
       latency_ms: Math.round((performance.now() - start) * 100) / 100,

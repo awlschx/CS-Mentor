@@ -1,139 +1,253 @@
-import { useId, useState, type CSSProperties } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  ArrowRight, ArrowUpRight, BookOpen, BrainCircuit, CalendarDays, Check, ChevronRight, CircleCheck,
-  Clock3, Code2, Crosshair, Database, Flag, GitFork, Globe2, Hourglass, Layers3, ListChecks,
-  Monitor, Network, NotebookPen, PanelsTopLeft, RotateCcw, Route, ScanLine, Target, type LucideIcon,
+  ArrowRight, ArrowUpRight, BookOpen, BrainCircuit, CalendarDays, ChartNoAxesColumn,
+  Check, ChevronRight, CircleCheck, Clock3, CodeXml, Cpu, Database, Globe2, Layers,
+  Network, PencilLine, Radar, RotateCcw, Target, X, type LucideIcon,
 } from 'lucide-react'
-import { Bar, BarChart, Cell, PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { subjects, type MasteryRecord } from '../lib'
+import { subjects, useSession } from '../lib'
 import { useWorkspace } from '../workspace'
 import { lessonLink, type StudyNode } from './planData'
+import './dashboard.css'
 
-const subjectStyle: Record<string, { icon: LucideIcon; color: string; name: string }> = {
-  llm_agent: { icon: GitFork, color: 'violet', name: 'LLM & Agent' },
-  database: { icon: Database, color: 'blue', name: '数据库' },
-  network: { icon: Globe2, color: 'green', name: '计算机网络' },
-  os: { icon: Monitor, color: 'amber', name: '操作系统' },
-  dsa: { icon: Network, color: 'pink', name: '数据结构' },
+const icons: Record<string, LucideIcon> = {
+  llm_agent: Layers, database: Database, network: Globe2, os: Cpu, dsa: Network,
 }
-const names: Record<string, string> = {
-  'llm_agent.rag.hybrid_search': 'Agentic RAG 混合检索与重排',
-  'database.tx.mvcc_locks': '事务隔离级别与 MVCC',
-  'network.tcp.handshake_wave': 'TCP 三次握手与四次挥手',
-}
-const percent = (value: number) => Math.round(100 * value)
+const percent = (ratio: number) => Math.round(ratio * 100)
 type Workspace = ReturnType<typeof useWorkspace>
 
-function Hero({ data }: { data: Workspace }) {
-  const { plan, week, nodes, thisWeek } = data
-  const task = thisWeek.find(item => item.status !== 'completed') || plan?.items.find(item => item.status !== 'completed')
-  const node = nodes.find(node => node.id === task?.knowledge_node_id)
-  const resume = task && node && plan ? lessonLink('/tutor', node, task, plan) : '/planner'
-  return <section className="study-hero">
-    <div className="hero-grid" aria-hidden="true" />
-    <img className="hero-art" src="/learning-stack.jpg" alt="" />
-    <div className="hero-content">
-      <div className="hero-kicker"><span className="hero-label"><Route size={13} />学习路线</span><span className="hero-state"><i />{plan ? '执行中' : '待规划'}</span></div>
-      <h2>{plan?.title || (data.loading ? '正在读取学习计划' : '制定你的学习计划')}</h2>
-      <div className="hero-meta">{plan ? <><span><CalendarDays />第 {week} 周 / 共 {plan.target_weeks} 周</span><i/><span><Clock3 />每周 {plan.weekly_hours} 小时</span></> : <span>从目标岗位和每周可投入的时间开始。</span>}</div>
-      <div className="hero-actions"><Link className="hero-primary" to={resume}>{plan && task ? '继续学习' : '进入学习计划'}<ArrowRight size={16}/></Link>{plan && <Link className="hero-secondary" to="/planner">查看计划<ChevronRight size={15}/></Link>}</div>
+function SubjectIcon({ node }: { node: StudyNode }) {
+  const Icon = icons[node.subject] ?? CodeXml
+  return <span className={'topic-icon topic-' + node.subject}><Icon size={21}/></span>
+}
+
+function GettingStarted({ data }: { data: Workspace }) {
+  const choices = [...new Set([...data.focusSubjects, ...Object.keys(subjects)])]
+    .map(subject => data.nodes.find(node => node.subject === subject && !node.code.endsWith('.root')))
+    .filter((node): node is StudyNode => !!node)
+    .slice(0, 3)
+  return <>
+    <div className="first-plan">
+      <h3>安排第一周的学习</h3>
+      <p>根据学习画像生成一份草稿。你可以先调整每周的任务，再确认计划。</p>
+      <Link className="btn primary" to="/planner">制定学习计划<ArrowRight size={16}/></Link>
+    </div>
+    {!!choices.length && <h3>也可以先从一个考点开始</h3>}
+    {choices.map(node => <Link key={node.code} className="week-row topic-link" to={'/tutor?node_code=' + encodeURIComponent(node.code)}>
+      <SubjectIcon node={node}/><div><strong>{node.name}</strong><div className="topic-sub">{subjects[node.subject]}</div></div>
+      <ChevronRight size={16}/>
+    </Link>)}
+  </>
+}
+
+function Welcome({ data }: { data: Workspace }) {
+  const { demo, user } = useSession()
+  const { plan, week, thisWeek, nodes } = data
+  const date = new Date()
+  const hour = date.getHours()
+  const greeting = hour < 6 ? '夜深了' : hour < 12 ? '早上好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好'
+  const task = thisWeek.find(t => t.status === 'in_progress') || thisWeek.find(t => t.status === 'pending')
+    || plan?.items.find(t => t.status !== 'completed')
+  const node = nodes.find(n => n.id === task?.knowledge_node_id)
+  const link = (path: string) => plan && task && node ? lessonLink(path, node, task, plan) : path
+  return <section className="welcome">
+    <div className="welcome-copy">
+      <div className="welcome-date"><CalendarDays size={15}/>
+        {date.toLocaleDateString('zh-CN', {month:'long', day:'numeric'})}
+        <span>{date.toLocaleDateString('zh-CN', {weekday:'long'})}</span>
+      </div>
+      <h1><span>{greeting}，{demo ? '小林同学' : user?.username || '同学'}</span><span className="wave" aria-hidden="true">👋</span></h1>
+      <p>{plan ? <><span>{plan.title}</span><i/>第 {week} / {plan.target_weeks} 周</> :
+        data.loading ? '正在读取学习计划…' : '从你的求职目标出发，安排每周的学习任务。'}</p>
+      <div className="welcome-links">
+        <Link className="btn primary" to={node ? link('/tutor') : '/planner'}>
+          {node ? '继续学习' : plan || data.loading ? '查看计划' : '制定计划'}<ArrowRight size={17}/>
+        </Link>
+        <Link className="btn" to={link('/quiz')}><PencilLine size={16}/>快速练习</Link>
+      </div>
     </div>
   </section>
 }
 
-function Metric({ title, icon: Icon, value, unit, note, color, graphic }: {
-  title: string; icon: LucideIcon; value: number | string; unit?: string; note: string; color: string; graphic: React.ReactNode
-}) {
-  return <div className={'metric panel tone-' + color}><div className="metric-label"><span className="metric-icon"><Icon size={16}/></span>{title}</div>
-    <div className="metric-main"><strong>{value}<small>{unit}</small></strong><div className="metric-art" aria-hidden="true">{graphic}</div></div>
-    <div className="metric-note">{note}</div></div>
-}
-
-function Metrics({ data }: { data: Workspace }) {
-  const { stats, complete, thisWeek, due } = data
-  const count = stats.reduce((n, stat) => n + stat.practiced_nodes, 0)
-  const total = stats.reduce((n, stat) => n + stat.total_nodes, 0)
-  const avg = stats.reduce((n, stat) => n + stat.avg_mastery * stat.practiced_nodes, 0) / (count || 1)
-  const rate = thisWeek.length ? complete / thisWeek.length : 0
-  const bars = Object.keys(subjects).map(key => stats.find(stat => stat.subject === key)?.avg_mastery || 0)
-  return <section className="metrics" aria-label="学习指标">
-    <Metric title="已点亮知识点" icon={Layers3} value={count} unit={' / ' + total} note="已练习 / 全部知识点" color="violet" graphic={<div className="mini-dots">{Array.from({ length: 18 }, (_, i) => <i key={i} className={i < 18 * count / (total || 1) ? 'on' : ''}/>)}</div>} />
-    <Metric title="平均掌握度" icon={Crosshair} value={percent(avg)} unit="%" note="已练习知识点的平均水平" color="green" graphic={<div className="mini-bars">{bars.map((score,i) => <i key={i} style={{height: (6 + score * 24) + 'px', opacity: 0.4 + i * 0.14}}/>)}</div>} />
-    <Metric title="本周计划完成率" icon={ListChecks} value={percent(rate)} unit="%" note={`本周已完成 ${complete} / ${thisWeek.length} 项任务`} color="blue" graphic={<div className="mini-ring" style={{'--angle': percent(rate) + '%'} as CSSProperties}><Check size={13}/></div>} />
-    <Metric title="待复习考点" icon={RotateCcw} value={due.length} unit=" 项" note="已到复习时间的知识点" color="amber" graphic={<div className="folio"><i/><i/><i><Clock3 size={14}/></i></div>} />
+function WeeklyTasks({ data }: { data: Workspace }) {
+  const { plan, nodes, thisWeek, complete, week } = data
+  const [filter, setFilter] = useState('all')
+  const tasks = thisWeek.filter(item => filter === 'all' || (item.status === 'completed') === (filter === 'done'))
+  const progress = percent(complete / (thisWeek.length || 1))
+  return <section className="panel week-list">
+    <div className="overview-title"><h2>本周任务</h2>{plan && <span>第 {week} 周</span>}
+      {plan && <Link className="overview-more" to="/planner">查看计划<ChevronRight size={15}/></Link>}
+    </div>
+    {thisWeek.length > 0 && <>
+      <div className="week-line">
+        <span>已完成 <b>{complete}</b> / {thisWeek.length}</span>
+        <div role="progressbar" aria-label="本周完成进度" aria-valuenow={progress}><i style={{ width: progress + '%' }}/></div>
+        <strong>{progress}%</strong>
+      </div>
+      <div className="week-tabs" role="group" aria-label="筛选本周任务">
+        {[['all','全部'], ['todo','待完成'], ['done','已完成']].map(([value, label]) => <button type="button"
+          key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>)}
+      </div>
+    </>}
+    {plan && tasks.map(item => {
+      const node = nodes.find(entry => entry.id === item.knowledge_node_id)
+      if (!node) return null
+      const done = item.status === 'completed'
+      const started = item.status === 'in_progress'
+      const tutorPath = lessonLink('/tutor', node, item, plan)
+      return <div className="week-row" key={item.id}>
+        <Link className="topic-link" to={tutorPath}>
+          <SubjectIcon node={node}/>
+          <div><strong>{node.name}</strong>
+            <div className="topic-sub">
+              <span>{subjects[node.subject]}</span><i/><Clock3 size={13}/>{item.estimated_hours} 小时
+              {started && <em>进行中</em>}
+            </div>
+          </div>
+        </Link>
+        <Link className="week-quiz" aria-label={'练习' + node.name} title="直接练习" to={lessonLink('/quiz', node, item, plan)}>
+          <PencilLine size={16}/>
+        </Link>
+        <Link className={'week-action ' + item.status} to={tutorPath}>
+          {done ? <><CircleCheck size={15}/>已完成</> : <>{started ? '继续' : '学习'}<ChevronRight size={14}/></>}
+        </Link>
+      </div>
+    })}
+    {!tasks.length && (!plan && !data.loading ? <GettingStarted data={data}/> : <div className="overview-empty">
+      {data.loading ? '正在加载任务…' : <><Check size={23}/>{!thisWeek.length ? '本周没有安排任务' : filter === 'done' ? '本周还没有完成的任务' : '本周任务已全部完成'}</>}
+    </div>)}
   </section>
 }
 
-function TaskPanel({ data }: { data: Workspace }) {
-  const [tab, setTab] = useState('todo')
-  const { plan, nodes, thisWeek, complete } = data
-  const tasks = thisWeek.filter(item => tab === 'done' ? item.status === 'completed' : item.status !== 'completed')
-  return <section className="panel dashboard-tasks">
-    <div className="panel-title"><h2><span className="section-icon"><ListChecks size={19}/></span>本周学习任务</h2><Link className="subtle-link" to="/planner">全部计划<ArrowUpRight size={14}/></Link></div>
-    <div className="task-tabs" aria-label="筛选计划项">{[['todo','待完成',thisWeek.length-complete],['done','已完成',complete]].map(([key,label,n]) =>
-      <button key={key} aria-pressed={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(String(key))}>{label}<span>{n}</span></button>)}</div>
-    <div className="task-list">
-      {tasks.map(item => {
-        const node = nodes.find(node => node.id === item.knowledge_node_id)
-        if (!node || !plan) return null
-        const style = subjectStyle[node.subject] || { icon: Code2, name: node.subject, color: 'violet' }
-        const Icon = style.icon
-        return <div key={item.id} className="dash-task">
-          <Link className={'subject-icon tone-' + style.color} to={lessonLink('/tutor', node, item, plan)} aria-label={'学习' + node.name}><Icon size={21}/></Link>
-          <div className="task-info"><Link to={lessonLink('/tutor', node, item, plan)}>{names[node.code] || node.name}</Link>
-            <div className="task-meta"><span>{style.name}</span><i/><span><Clock3 size={11} />{item.estimated_hours} 小时</span><span className={'task-status ' + item.status}><b/>{item.status === 'in_progress' ? '进行中' : item.status === 'completed' ? '已完成' : '待学习'}</span></div></div>
-          <Link className="task-quiz" title="直接测验" aria-label={'直接测验 · ' + node.name} to={lessonLink('/quiz', node, item, plan)}><NotebookPen size={15}/></Link>
-          <Link className="task-open" title="进入精讲" aria-label={'进入精讲 · ' + node.name} to={lessonLink('/tutor', node, item, plan)}><ChevronRight size={16}/></Link>
-        </div>
+function Statistics({ data }: { data: Workspace }) {
+  const studied = data.stats.reduce((sum, s) => sum + s.practiced_nodes, 0)
+  const total = data.stats.reduce((sum, s) => sum + s.total_nodes, 0)
+  const average = data.stats.reduce((sum, s) => sum + s.avg_mastery * s.practiced_nodes, 0) / (studied || 1)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [list, setList] = useState<'已学考点' | '掌握度明细' | '待复习'>('已学考点')
+  const records = list === '待复习' ? data.due : list === '已学考点' ? data.records :
+    [...data.records].sort((a,b) => a.mastery_score - b.mastery_score)
+  function show(title: typeof list) {
+    setList(title)
+    dialog.current?.showModal()
+  }
+  return <section className="panel overview-stats">
+    <h2>学习数据</h2>
+    <div>
+      <button onClick={() => show('已学考点')}><span><BookOpen size={15}/>已学考点</span><strong>{studied}</strong><small> / {total}</small></button>
+      <button onClick={() => show('掌握度明细')}><span><Target size={16}/>平均掌握度</span><strong>{studied ? percent(average) : '—'}</strong>{!!studied && <b>%</b>}</button>
+      <button onClick={() => show('待复习')}><span><RotateCcw size={15}/>待复习</span><strong>{data.due.length}</strong><small> 项</small></button>
+    </div>
+    <dialog className="sheet score-detail" aria-label={list} ref={dialog}
+      onClick={event => { if (event.target === event.currentTarget) dialog.current?.close() }}>
+      <div className="sheet-caption"><h2>{list}</h2>
+        <button className="icon-btn" aria-label="关闭明细" onClick={() => dialog.current?.close()}><X size={18}/></button>
+      </div>
+      <div className="choice-list">
+        {records.map(r => {
+          const node = data.nodes.find(n => n.id === r.knowledge_node_id)
+          return node && <Link key={node.id} to={(list === '已学考点' ? '/tutor' : '/quiz') + '?node_code=' + encodeURIComponent(node.code)}>
+            <SubjectIcon node={node}/><span>{node.name}<small>{subjects[node.subject]}</small></span>
+            <b>{percent(r.mastery_score)}%</b><ChevronRight size={15}/>
+          </Link>
+        })}
+        {!records.length && <p className="muted">{list === '待复习' ? '当前没有到期的复习任务。' : '完成第一次练习后，这里会显示每个考点的掌握度。'}</p>}
+      </div>
+    </dialog>
+  </section>
+}
+
+const axes = [
+  ['llm_agent', 'LLM & Agent'], ['database', '数据库'], ['network', '计算机网络'],
+  ['os', '操作系统'], ['dsa', '数据结构'],
+]
+const center = { x: 180, y: 137 }
+function point(index: number, level: number) {
+  const angle = index * 2 * Math.PI / axes.length
+  const radius = 95 * level
+  return { x: center.x + Math.sin(angle) * radius, y: center.y - Math.cos(angle) * radius }
+}
+function polygon(levels: number[]) {
+  return levels.map((value, i) => {
+    const { x, y } = point(i, value)
+    return x + ',' + y
+  }).join(' ')
+}
+
+function Mastery({ data }: { data: Workspace }) {
+  const [mode, setChart] = useState<'radar' | 'bar'>()
+  const chart = mode ?? (data.stats.filter(stat => stat.practiced_nodes).length < 3 ? 'bar' : 'radar')
+  const points = axes.map(([subject, name]) => {
+    const stat = data.stats.find(item => item.subject === subject)
+    const value = stat?.avg_mastery || 0
+    return { name, value, subject, label: stat?.practiced_nodes ? percent(value) + '%' : '未练习' }
+  })
+  return <section className="panel mastery">
+    <div className="overview-title"><h2>学科掌握度</h2>
+      <div className="chart-select" role="group" aria-label="图表类型">
+        <button aria-pressed={chart === 'radar'} onClick={() => setChart('radar')} title="雷达图" aria-label="雷达图"><Radar size={16}/></button>
+        <button aria-pressed={chart === 'bar'} onClick={() => setChart('bar')} title="条形图" aria-label="条形图"><ChartNoAxesColumn size={16}/></button>
+      </div>
+    </div>
+    <div className="mastery-plot">
+      {chart === 'radar' ? <svg viewBox="0 0 360 268" role="img" aria-label={points.map(p => p.name + ' ' + p.label).join('，')}>
+        {[1, .8, .6, .4, .2].map((level, i) => <polygon key={level} points={polygon(points.map(() => level))}
+          fill={i % 2 === 0 ? 'var(--soft)' : 'var(--panel)'} stroke="var(--chart-line)" strokeLinejoin="round"/>)}
+        {points.map((p, i) => {
+          const {x, y} = point(i, 1)
+          return <line key={p.name} x1={center.x} y1={center.y} x2={x} y2={y} stroke="var(--chart-line)"/>
+        })}
+        <polygon points={polygon(points.map(p => p.value))} fill="var(--chart-fill)" fillOpacity=".27" stroke="var(--chart-stroke)" strokeWidth="2.3"/>
+        {points.map((p, i) => {
+          const dot = point(i, p.value)
+          const { x, y } = point(i, 1)
+          const dx = [0, 42, 22, -22, -44][i]
+          const dy = [-26, -3, 22, 22, -3][i]
+          return <g key={p.subject}>
+            <circle cx={dot.x} cy={dot.y} r="4.3" fill="var(--chart-stroke)" stroke="var(--panel)" strokeWidth="1.8"/>
+            <text x={x + dx} y={y + dy} textAnchor="middle" fontSize="13" fill="var(--muted)">{p.name}</text>
+            <text x={x + dx} y={y + dy + 18} textAnchor="middle" fontWeight="650" fontSize="13.5" fill="var(--text)">{p.label}</text>
+          </g>
+        })}
+      </svg> : <div className="chart-bars">
+        {points.map(p => <div key={p.subject}><span>{p.name}</span><div><i style={{width: percent(p.value) + '%'}}/></div><b>{p.label}</b></div>)}
+      </div>}
+    </div>
+  </section>
+}
+
+function ReviewPanel({ data }: { data: Workspace }) {
+  const [all, setAll] = useState(false)
+  const records = all ? data.records.filter(r => r.common_misconceptions.length > 0) : data.due
+  return <section className="panel reviews" id="reviews">
+    <div className="overview-title"><h2>{all ? '历史易错点' : '复习清单'}</h2>
+      <button className="overview-more" onClick={() => setAll(!all)}>{all ? '返回待复习' : '历史易错点'}<ChevronRight size={15}/></button>
+    </div>
+    <div className="review-grid">
+      {records.map(r => {
+        const node = data.nodes.find(n => n.id === r.knowledge_node_id)
+        return node && <Link key={node.id} to={'/quiz?node_code=' + encodeURIComponent(node.code)}>
+          <span><BrainCircuit size={16}/>{subjects[node.subject]}<ArrowUpRight size={16}/></span>
+          <strong>{node.name}</strong>
+          {r.common_misconceptions.map(text => <p key={text}>{text}</p>)}
+        </Link>
       })}
-      {!tasks.length && <div className="dash-empty"><CircleCheck size={25}/><span>{tab === 'done' ? '本周还没有已完成任务' : plan ? '本周任务已全部完成' : '还没有生效的学习计划'}</span>{!plan && <Link to="/planner">制定计划</Link>}</div>}
     </div>
+    {!records.length && <p className="muted">{all ? '练习时遇到的易错点会记录在这里。' : '当前没有到期的复习任务。'}</p>}
   </section>
 }
 
-function MasteryChart({ data }: { data: Workspace }) {
-  const [mode, setMode] = useState('radar')
-  const gradient = useId().replace(/:/g, '')
-  const points = ['llm_agent','database','os','network','dsa'].map(subject => ({
-    name: subjectStyle[subject].name, value: percent(data.stats.find(s => s.subject === subject)?.avg_mastery || 0),
-  }))
-  return <section className="panel mastery-panel">
-    <div className="panel-title"><h2><span className="section-icon"><ScanLine size={18}/></span>学科掌握度</h2>
-      <button className="chart-mode" onClick={() => setMode(mode === 'radar' ? 'bar' : 'radar')} title="切换图表">{mode === 'radar' ? '雷达图' : '条形图'}<PanelsTopLeft size={12}/></button></div>
-    <div className="chart-area" aria-label={points.map(p => p.name + ' ' + p.value + '%').join('，')}>
-      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-        {mode === 'radar' ? <RadarChart data={points} outerRadius="67%" margin={{ left: 10, right: 10, top: 4, bottom: 0 }}>
-          <defs><linearGradient id={gradient} x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stopColor="#7261f3" stopOpacity={0.4}/><stop offset="100%" stopColor="#a796ff" stopOpacity={0.18}/></linearGradient></defs>
-          <PolarGrid stroke="var(--chart-grid)" radialLines gridType="polygon" />
-          <PolarAngleAxis dataKey="name" tick={{ fill: 'var(--muted)', fontSize: 11 }}/>
-          <PolarRadiusAxis domain={[0,100]} tickCount={6} tick={false} axisLine={false}/>
-          <Radar name="掌握度" dataKey="value" stroke="#7362df" strokeWidth={2} fill={'url(#' + gradient + ')'} dot={{ r: 3, fill: '#7865e5', stroke: 'var(--panel)', strokeWidth: 1.4 }}/>
-          <Tooltip formatter={v => String(v) + '%'} contentStyle={{ background: 'var(--panel)', borderColor: 'var(--border)', borderRadius: 10 }}/>
-        </RadarChart> : <BarChart data={points} layout="vertical" margin={{top:12,bottom:6,left:2,right:20}}>
-          <XAxis type="number" domain={[0,100]} hide/><YAxis type="category" dataKey="name" width={78} tick={{fill:'var(--muted)',fontSize:11}} axisLine={false} tickLine={false}/>
-          <Tooltip formatter={v => String(v) + '%'} contentStyle={{background:'var(--panel)',borderColor:'var(--border)'}}/><Bar dataKey="value" name="掌握度" radius={[0,4,4,0]} barSize={11}>{points.map(p => <Cell key={p.name} fill="#8775ef"/>)}</Bar>
-        </BarChart>}
-      </ResponsiveContainer>
-    </div>
-    <div className="radar-key"><i/>当前掌握度 <span>·</span> 五大学科</div>
-  </section>
-}
-
-function ReviewList({ records, nodes }: { records: MasteryRecord[]; nodes: StudyNode[] }) {
-  const entries = records.flatMap(r => r.common_misconceptions.map(text => ({text, node: nodes.find(n => n.id === r.knowledge_node_id)})))
-  return <section className="panel review-panel"><div className="panel-title"><h2><span className="section-icon amber-icon"><BrainCircuit size={19}/></span>历史概念误区</h2></div>
-    {entries.length ? <div className="review-list">{entries.map(({text,node}) => <Link key={node?.code + text} to={'/quiz?node_code=' + encodeURIComponent(node?.code || '')}><span>{subjects[node?.subject || '']}</span><strong>{text}</strong><ArrowUpRight size={15}/></Link>)}</div> : <p className="muted">作答诊断记录的概念误区会显示在这里。</p>}
-  </section>
-}
 export default function Dashboard() {
   const data = useWorkspace()
-  const today = new Date()
-  return <div className="dashboard">
-    <div className="dash-heading"><div><h1>学习总览</h1><p>你的个人学习进度与本周安排</p></div><span className="dash-date"><CalendarDays size={15}/>{new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(today)}</span></div>
-    {data.error && <div className="notice" role="alert">部分学习数据加载失败。<button className="subtle-link" onClick={() => void data.retry()}>重新加载</button></div>}
-    <Hero data={data}/><Metrics data={data}/>
-    <div className="dash-pair"><TaskPanel data={data}/><MasteryChart data={data}/></div>
-    <ReviewList records={data.records} nodes={data.nodes}/>
+  const shortWeek = !!data.plan && data.thisWeek.length < 4
+  return <div className="overview">
+    {data.error && <div className="overview-error" role="alert">部分学习数据加载失败。<button onClick={data.retry}>重新加载</button></div>}
+    <Welcome data={data}/>
+    <div className={'overview-grid' + (shortWeek ? ' short-week' : '')}>
+      <WeeklyTasks data={data}/>
+      <div className="overview-charts"><Statistics data={data}/><Mastery data={data}/></div>
+      {shortWeek && <ReviewPanel data={data}/>}
+    </div>
+    {!shortWeek && <ReviewPanel data={data}/>}
   </div>
 }

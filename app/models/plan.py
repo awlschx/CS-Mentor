@@ -84,6 +84,4 @@ class LearningPlanItem(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     plan: Mapped["LearningPlan"] = relationship("LearningPlan", back_populates="items")
     knowledge_node: Mapped["KnowledgeNode"] = relationship("KnowledgeNode")
 
-    __table_args__ = (
-        UniqueConstraint("plan_id", "knowledge_node_id", name="uq_plan_item_node"),
-    )
+    __table_args__ = (UniqueConstraint("plan_id", "knowledge_node_id", name="uq_plan_item_node"),)

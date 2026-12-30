@@ -4,6 +4,8 @@ from app.core.config import settings
 from app.schemas.knowledge import RetrievedChunkItem
 from app.services.rag.tokenizer import extract_index_tokens
 
+_THEORETICAL_MAX_RRF = 2.0 / 61.0
+
 
 def _lexical_fusion_rerank(
     query: str,
@@ -11,15 +13,15 @@ def _lexical_fusion_rerank(
     candidates: list[RetrievedChunkItem],
     top_k: int,
 ) -> tuple[list[RetrievedChunkItem], str]:
-    """当未启用或未配置云端 Reranker 时，结合 RRF 排名分、向量余弦分与标题链关键词命中率重排."""
+    """当未启用或未配置云端 Reranker 时，结合绝对 RRF 分、向量余弦分与关键词覆盖率重排."""
     if not candidates:
         return [], "lexical_rrf_fusion"
 
-    max_rrf = max((c.rrf_score for c in candidates), default=1.0) or 1.0
     q_tokens = set(extract_index_tokens(f"{query} {' '.join(keywords)}"))
 
     for item in candidates:
-        norm_rrf = item.rrf_score / max_rrf
+        abs_rrf = min(1.0, item.rrf_score / _THEORETICAL_MAX_RRF)
+        vec_sim = max(0.0, item.vector_score)
         heading_lower = item.heading_path.lower()
         content_lower = item.content.lower()
 
@@ -32,16 +34,13 @@ def _lexical_fusion_rerank(
                 heading_hits += 1
 
         coverage = (kw_hits / max(len(q_tokens), 1)) if q_tokens else 0.0
-        heading_bonus = min(0.15, heading_hits * 0.04)
-        dual_bonus = 0.08 if len(item.recall_sources) >= 2 else 0.0
+        heading_bonus = min(0.14, heading_hits * 0.035)
+        dual_bonus = 0.06 if len(item.recall_sources) >= 2 else 0.0
 
-        score = (
-            0.45 * norm_rrf
-            + 0.25 * max(0.0, item.vector_score)
-            + 0.22 * coverage
-            + heading_bonus
-            + dual_bonus
-        )
+        score = 0.15 * abs_rrf + 0.35 * vec_sim + 0.38 * coverage + heading_bonus + dual_bonus
+        # 向量相似度与词元覆盖率同时偏低时（超纲无关提问仅偶然撞上个别通用词），抑制虚高底数
+        if vec_sim < 0.18 and coverage < 0.22:
+            score *= 0.5
         item.rerank_score = round(min(1.0, score), 4)
 
     ranked = sorted(candidates, key=lambda c: c.rerank_score, reverse=True)

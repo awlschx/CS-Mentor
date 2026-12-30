@@ -1,15 +1,14 @@
-import { useEffect, useState } from 'react'
-import { LoaderCircle } from 'lucide-react'
+import { CircleAlert, CircleCheck, LoaderCircle } from 'lucide-react'
+import type { ReactNode } from 'react'
 
-export function StudyFeedback({ steps }: { steps: string[] }) {
-  const [phase, setPhase] = useState(0)
-  useEffect(() => {
-    const timer = window.setInterval(() => setPhase(value => Math.min(value + 1, steps.length - 1)), 2400)
-    return () => window.clearInterval(timer)
-  }, [steps.length])
-  return <div className="study-working" role="status">
-    <LoaderCircle className="study-spin" size={19} />
-    <div><strong>{steps[phase]}</strong><div className="study-skeleton" /></div>
+export function StudyFeedback({ children, tone = 'busy' }: {
+  children: ReactNode
+  tone?: 'busy' | 'warning' | 'success'
+}) {
+  const Icon = tone === 'busy' ? LoaderCircle : tone === 'success' ? CircleCheck : CircleAlert
+  return <div className={'study-feedback ' + tone} role={tone === 'warning' ? 'alert' : 'status'}>
+    <Icon size={17} aria-hidden="true"/>
+    <div>{children}</div>
   </div>
 }
 

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
+    from app.models.interview import InterviewSession
     from app.models.mastery import UserKnowledgeMastery
     from app.models.plan import LearningPlan
     from app.models.quiz import QuizAttempt
@@ -39,6 +40,11 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     quiz_attempts: Mapped[list["QuizAttempt"]] = relationship(
         "QuizAttempt",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    interview_sessions: Mapped[list["InterviewSession"]] = relationship(
+        "InterviewSession",
         back_populates="user",
         cascade="all, delete-orphan",
     )

@@ -1,0 +1,121 @@
+[
+  {
+    "id": "rag_01",
+    "query": "DB_Roll_PTR 和 DB_TRX_ID 这两个隐藏列是怎么串起历史版本的？",
+    "answerable": true,
+    "expected_heading_substr": "隐藏列与 Undo Log 版本链",
+    "category": "exact_identifier"
+  },
+  {
+    "id": "rag_02",
+    "query": "ReadView 里的 min_trx_id 和 max_trx_id 高低水位怎么判断可见性？",
+    "answerable": true,
+    "expected_heading_substr": "ReadView 一致性读视图",
+    "category": "exact_identifier"
+  },
+  {
+    "id": "rag_03",
+    "query": "读已提交和可重复读生成一致性视图的时机有什么区别？",
+    "answerable": true,
+    "expected_heading_substr": "RC 与 RR 的本质区别",
+    "category": "semantic_concept"
+  },
+  {
+    "id": "rag_04",
+    "query": "事务里普通查询明明没看到那行数据，执行更新后再查怎么突然冒出来了？",
+    "answerable": true,
+    "expected_heading_substr": "真的完全解决幻读了吗",
+    "category": "colloquial_symptom"
+  },
+  {
+    "id": "rag_05",
+    "query": "数据库同一行被好几个事务修改过之后，旧版本数据是怎么顺着找回来的？",
+    "answerable": true,
+    "expected_heading_substr": "隐藏列与 Undo Log 版本链",
+    "category": "colloquial_symptom"
+  },
+  {
+    "id": "rag_06",
+    "query": "ep_poll_callback 回调和 rdllist 就绪链表是怎么做到 O(1) 的？",
+    "answerable": true,
+    "expected_heading_substr": "epoll 的三大高效设计",
+    "category": "exact_identifier"
+  },
+  {
+    "id": "rag_07",
+    "query": "高并发单线程管理几万个连接时，怎么避免每次把描述符集合拷进内核全量遍历？",
+    "answerable": true,
+    "expected_heading_substr": "select、poll 与 epoll 的核心架构差异",
+    "category": "colloquial_symptom"
+  },
+  {
+    "id": "rag_08",
+    "query": "边缘触发模式下为什么必须配非阻塞 socket 循环读到 EAGAIN？",
+    "answerable": true,
+    "expected_heading_substr": "LT（水平触发）与 ET（边缘触发）对比",
+    "category": "exact_identifier"
+  },
+  {
+    "id": "rag_09",
+    "query": "TLB 未命中并且目标页不在物理内存时操作系统怎么处理？",
+    "answerable": true,
+    "expected_heading_substr": "虚拟内存、多级页表与缺页中断",
+    "category": "semantic_concept"
+  },
+  {
+    "id": "rag_10",
+    "query": "旧的滞留 SYN 报文迟到服务端时，三次握手怎么防止连接误建立？",
+    "answerable": true,
+    "expected_heading_substr": "三次握手而不是两次",
+    "category": "semantic_concept"
+  },
+  {
+    "id": "rag_11",
+    "query": "线上机器看到一堆连接停在被动关闭阶段迟迟不释放是怎么回事？",
+    "answerable": true,
+    "expected_heading_substr": "四次挥手与 TIME_WAIT 为什么要等待 2MSL",
+    "category": "colloquial_symptom"
+  },
+  {
+    "id": "rag_12",
+    "query": "连续收到 3 个 Duplicate ACK 时 cwnd 和 ssthresh 怎么调整？",
+    "answerable": true,
+    "expected_heading_substr": "TCP 拥塞控制四阶段算法",
+    "category": "exact_identifier"
+  },
+  {
+    "id": "rag_13",
+    "query": "向量余弦得分和全文检索得分量纲不一样，RRF 公式平滑常数 k 取多少怎么融合？",
+    "answerable": true,
+    "expected_heading_substr": "RRF 倒数秩融合算法",
+    "category": "exact_identifier"
+  },
+  {
+    "id": "rag_14",
+    "query": "AsyncPostgresSaver 怎么配合 interrupt 和 thread_id 实现跨天断点恢复？",
+    "answerable": true,
+    "expected_heading_substr": "LangGraph 状态机核心机制",
+    "category": "exact_identifier"
+  },
+  {
+    "id": "ood_01",
+    "query": "SwiftUI 里怎么用 matchedGeometryEffect 实现跨视图共享元素动画？",
+    "answerable": false,
+    "expected_heading_substr": "",
+    "category": "out_of_domain"
+  },
+  {
+    "id": "ood_02",
+    "query": "Solidity 智能合约重入攻击怎么在 Foundry 里编写 Fuzz 测试？",
+    "answerable": false,
+    "expected_heading_substr": "",
+    "category": "out_of_domain"
+  },
+  {
+    "id": "ood_03",
+    "query": "Unity URP Shader Graph 里的切线空间法线贴图怎么采样混合？",
+    "answerable": false,
+    "expected_heading_substr": "",
+    "category": "out_of_domain"
+  }
+]

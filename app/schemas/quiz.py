@@ -7,14 +7,16 @@ from pydantic import BaseModel, ConfigDict, Field
 QuestionType = Literal["single_choice", "short_answer", "scenario", "coding"]
 NextActionType = Literal["advance", "review_concept", "retry_easier"]
 
+
 class QuizOptionItem(BaseModel):
-   model_config = ConfigDict(str_strip_whitespace=True)
-   key:str = Field(min_length=1, max_length=8, description="选项标识，如A，B，C，D")
-   text:str = Field(min_length=1,description="选项具体内容")
+    model_config = ConfigDict(str_strip_whitespace=True)
+    key: str = Field(min_length=1, max_length=8, description="选项标识，如A，B，C，D")
+    text: str = Field(min_length=1, description="选项具体内容")
 
 
 class LLMGeneratedQuestion(BaseModel):
     """quiz出题器结构化输出契约"""
+
     model_config = ConfigDict(str_strip_whitespace=True)
 
     question_type: QuestionType = "short_answer"
@@ -30,6 +32,7 @@ class LLMGeneratedQuestion(BaseModel):
         max_length=6,
         description="3~5 条可逐项核对的明确采分点",
     )
+
 
 class LLMAnswerEvaluation(BaseModel):
     """Evaluator 判卷器结构化诊断契约."""
@@ -50,26 +53,27 @@ class LLMAnswerEvaluation(BaseModel):
         description="下一步学习动作建议：advance(进阶) / review_concept(回看概念) / retry_easier(降难度重练)",
     )
 
-class QuizGenerateRequest(BaseModel):
-   model_config = ConfigDict(str_strip_whitespace=True)
 
-   knowledge_node_code: str = Field(min_length=1, max_length=120)
-   question_type: QuestionType = "short_answer"
-   difficulty: int | None = Field(
-       default=None,
-       ge=1,
-       le=5,
-       description="省略时根据用户当前知识点掌握度自适应匹配难度",
-   )
-   plan_item_id: uuid.UUID | None = None
+class QuizGenerateRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    knowledge_node_code: str = Field(min_length=1, max_length=120)
+    question_type: QuestionType = "short_answer"
+    difficulty: int | None = Field(
+        default=None,
+        ge=1,
+        le=5,
+        description="省略时根据用户当前知识点掌握度自适应匹配难度",
+    )
+    plan_item_id: uuid.UUID | None = None
+
 
 class QuizSubmitRequest(BaseModel):
-   model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True)
 
-   user_answer: str = Field(min_length=1, max_length=8000)
-   plan_id: uuid.UUID | None = None
-   time_spent_seconds: int | None = Field(default=None, ge=0)
-
+    user_answer: str = Field(min_length=1, max_length=8000)
+    plan_id: uuid.UUID | None = None
+    time_spent_seconds: int | None = Field(default=None, ge=0)
 
 
 class QuizQuestionPublicRead(BaseModel):

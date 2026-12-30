@@ -72,11 +72,25 @@ class Settings(BaseSettings):
 
     @property
     def effective_embedding_api_key(self) -> str:
-        return (self.EMBEDDING_API_KEY or self.LLM_API_KEY).strip()
+        if self.EMBEDDING_API_KEY and self.EMBEDDING_API_KEY.strip():
+            return self.EMBEDDING_API_KEY.strip()
+        if self.EMBEDDING_BASE_URL.rstrip("/") == self.LLM_BASE_URL.rstrip("/"):
+            return (self.LLM_API_KEY or "").strip()
+        return ""
 
     @property
     def effective_rerank_api_key(self) -> str:
-        return (self.RERANK_API_KEY or self.EMBEDDING_API_KEY or self.LLM_API_KEY).strip()
+        if self.RERANK_API_KEY and self.RERANK_API_KEY.strip():
+            return self.RERANK_API_KEY.strip()
+        if (
+            self.EMBEDDING_API_KEY
+            and self.EMBEDDING_API_KEY.strip()
+            and self.RERANK_BASE_URL.rstrip("/") == self.EMBEDDING_BASE_URL.rstrip("/")
+        ):
+            return self.EMBEDDING_API_KEY.strip()
+        if self.RERANK_BASE_URL.rstrip("/") == self.LLM_BASE_URL.rstrip("/"):
+            return (self.LLM_API_KEY or "").strip()
+        return ""
 
     @property
     def has_llm_key(self) -> bool:

@@ -1,3 +1,4 @@
+import heapq
 import json
 from operator import add
 from typing import Annotated, Any, Literal, TypedDict
@@ -22,7 +23,9 @@ class _RawLLMPlanDraft(BaseModel):
 
     title: str = Field(min_length=1, max_length=200)
     goal_summary: str = Field(min_length=1)
-    items: list[LLMPlanItem] = Field(min_length=1, description="按学习顺序排列的计划项，node_code 不可重复")
+    items: list[LLMPlanItem] = Field(
+        min_length=1, description="按学习顺序排列的计划项，node_code 不可重复"
+    )
 
 
 class CandidateNodeInfo(TypedDict):
@@ -40,7 +43,7 @@ class PlannerState(TypedDict, total=False):
     learner_profile: dict[str, Any]
     candidate_nodes: list[CandidateNodeInfo]
 
-    #循环演化状态
+    # 循环演化状态
     version: int
     draft_plan: dict[str, Any]
     approved: bool
@@ -59,20 +62,81 @@ _PLANNER_SYSTEM_PROMPT = """你是 CS-Mentor（计算机专业自适应学习规
 5. 如果提供了【上一版计划草稿】与【学生修改意见】，请在上一版基础上针对修改意见精准调整。"""
 
 
+def _build_ancestor_map(candidate_nodes: list[CandidateNodeInfo]) -> dict[str, set[str]]:
+    """计算候选知识点的前置依赖传递闭包（包含直接前置与跨级祖先前置，自动防环）。"""
+    direct_map = {n["code"]: set(n.get("prerequisites") or []) for n in candidate_nodes}
+    ancestors: dict[str, set[str]] = {}
+    for code in direct_map:
+        visited: set[str] = set()
+        stack = list(direct_map[code])
+        while stack:
+            pre = stack.pop()
+            if pre != code and pre not in visited:
+                visited.add(pre)
+                stack.extend(direct_map.get(pre, ()))
+        ancestors[code] = visited
+    return ancestors
+
+
+def _kahn_topological_order(
+    codes: list[str],
+    *,
+    priority_key: dict[str, tuple[Any, ...]],
+    ancestors_map: dict[str, set[str]],
+) -> list[str]:
+    """基于 Kahn 入度算法 + 小顶堆对选定知识点做拓扑排序（同入度 0 时保留原优先级，含环兜底）。"""
+    selected_set = set(codes)
+    in_degree = {c: 0 for c in codes}
+    dependents: dict[str, list[str]] = {c: [] for c in codes}
+
+    for code in codes:
+        for anc in ancestors_map.get(code, ()):
+            if anc in selected_set and anc != code:
+                dependents[anc].append(code)
+                in_degree[code] += 1
+
+    heap: list[tuple[tuple[Any, ...], str]] = []
+    for code in codes:
+        if in_degree[code] == 0:
+            heapq.heappush(heap, (priority_key[code], code))
+
+    ordered: list[str] = []
+    while heap:
+        _, curr = heapq.heappop(heap)
+        ordered.append(curr)
+        for dep in dependents[curr]:
+            in_degree[dep] -= 1
+            if in_degree[dep] == 0:
+                heapq.heappush(heap, (priority_key[dep], dep))
+
+    if len(ordered) < len(codes):
+        seen = set(ordered)
+        ordered.extend(c for c in codes if c not in seen)
+    return ordered
+
+
 def _build_fallback_draft(
-        candidate_nodes: list[CandidateNodeInfo],
-        *,
-        learning_goal: str,
-        target_weeks: int,
-        weekly_hours: int,
-        feedback: str | None,
+    candidate_nodes: list[CandidateNodeInfo],
+    *,
+    learning_goal: str,
+    target_weeks: int,
+    weekly_hours: int,
+    feedback: str | None,
 ) -> LLMPlanDraft:
-    """当未配置 LLM_API_KEY 时的离线规则兜底（供本地无 Key 联调与自动化测试使用）."""
+    """当未配置 LLM_API_KEY 时的离线拓扑排课兜底（供本地无 Key 联调与自动化测试使用）."""
     if not candidate_nodes:
         raise ValueError("候选知识点清单不能为空")
 
-    sorted_nodes = sorted(candidate_nodes, key=lambda n: (n["difficulty"], n["code"]))
-    selected = sorted_nodes[: min(len(sorted_nodes), max(2, target_weeks * 2))]
+    node_by_code = {n["code"]: n for n in candidate_nodes}
+    ancestors_map = _build_ancestor_map(candidate_nodes)
+    ordered_codes = _kahn_topological_order(
+        list(node_by_code.keys()),
+        priority_key={n["code"]: (n["difficulty"], n["code"]) for n in candidate_nodes},
+        ancestors_map=ancestors_map,
+    )
+    selected = [
+        node_by_code[c] for c in ordered_codes[: min(len(ordered_codes), max(2, target_weeks * 2))]
+    ]
     hours_per_item = round(max(1.0, (target_weeks * weekly_hours) / len(selected)), 1)
 
     items: list[LLMPlanItem] = []
@@ -92,7 +156,9 @@ def _build_fallback_draft(
             )
         )
 
-    summary = f"围绕目标「{learning_goal}」规划 {target_weeks} 周学习路径（每周约 {weekly_hours} 小时）。"
+    summary = (
+        f"围绕目标「{learning_goal}」规划 {target_weeks} 周学习路径（每周约 {weekly_hours} 小时）。"
+    )
     if feedback:
         summary += f" 已根据反馈调整：{feedback}"
 
@@ -104,24 +170,44 @@ def _build_fallback_draft(
 
 
 def _sanitize_draft(
-        draft: LLMPlanDraft | _RawLLMPlanDraft,
-        candidate_nodes: list[CandidateNodeInfo],
-        target_weeks: int,
+    draft: LLMPlanDraft | _RawLLMPlanDraft,
+    candidate_nodes: list[CandidateNodeInfo],
+    target_weeks: int,
 ) -> LLMPlanDraft:
-    """二次校验大模型输出：剔除幻觉与重复 node_code，并将 week_number 限制在 1..target_weeks."""
+    """二次校验大模型输出：剔除幻觉与重复节点，并用 Kahn 拓扑排序与周次单调校准消除前置倒挂."""
     valid_codes = {node["code"] for node in candidate_nodes}
     seen_codes: set[str] = set()
-    clean_items: list[LLMPlanItem] = []
+    dedup_items: list[LLMPlanItem] = []
 
     for item in draft.items:
         if item.node_code not in valid_codes or item.node_code in seen_codes:
             continue
         seen_codes.add(item.node_code)
         clamped_week = min(target_weeks, max(1, item.week_number))
-        clean_items.append(item.model_copy(update={"week_number": clamped_week}))
+        dedup_items.append(item.model_copy(update={"week_number": clamped_week}))
 
-    if not clean_items:
+    if not dedup_items:
         raise ValueError("大模型生成的计划项均不在候选知识点清单内")
+
+    ancestors_map = _build_ancestor_map(candidate_nodes)
+    item_by_code = {it.node_code: it for it in dedup_items}
+    ordered_codes = _kahn_topological_order(
+        [it.node_code for it in dedup_items],
+        priority_key={it.node_code: (it.week_number, idx) for idx, it in enumerate(dedup_items)},
+        ancestors_map=ancestors_map,
+    )
+
+    clean_items: list[LLMPlanItem] = []
+    assigned_weeks: dict[str, int] = {}
+    for code in ordered_codes:
+        item = item_by_code[code]
+        min_prereq_week = max(
+            (assigned_weeks[anc] for anc in ancestors_map.get(code, ()) if anc in assigned_weeks),
+            default=1,
+        )
+        final_week = min(target_weeks, max(item.week_number, min_prereq_week))
+        assigned_weeks[code] = final_week
+        clean_items.append(item.model_copy(update={"week_number": final_week}))
 
     return LLMPlanDraft(
         title=draft.title,
@@ -186,14 +272,14 @@ async def generate_plan(state: PlannerState) -> dict[str, Any]:
 async def human_review(state: PlannerState) -> dict[str, Any]:
     current_version = state.get("version", 1)
 
-    #暂停点
+    # 暂停点
     decision = interrupt(
         {
             "version": current_version,
             "draft_plan": state["draft_plan"],
         }
     )
-    #等待command
+    # 等待command
     approved = bool(decision.get("approved", False))
     raw_feedback = decision.get("feedback")
     feedback = str(raw_feedback).strip() if raw_feedback else None
@@ -219,7 +305,7 @@ def route_after_review(state: PlannerState) -> Literal["generate_plan", "__end__
     return "generate_plan"
 
 
-#组装图
+# 组装图
 _compiled_planner_graph = None
 
 

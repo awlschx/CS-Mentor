@@ -10,13 +10,19 @@ from app.core.llm import get_chat_model
 # 常见计算机面试口语到精准技术检索术语的同义扩展表（供规则增强及 LLM 降级兜底）
 _CS_SYNONYM_MAP: dict[str, list[str]] = {
     "幻读": ["MVCC", "Next-Key Lock", "临键锁", "快照读", "当前读"],
+    "突然冒出来": ["幻读", "MVCC", "Next-Key Lock", "快照读", "当前读"],
+    "读已提交": ["RC", "ReadView", "事务隔离级别"],
+    "可重复读": ["RR", "ReadView", "MVCC"],
     "mvcc": ["ReadView", "undo log", "版本链", "事务隔离级别"],
+    "旧版本": ["undo log", "DB_Roll_PTR", "版本链", "MVCC"],
     "回表": ["聚簇索引", "二级索引", "覆盖索引", "B+树"],
     "三次握手": ["TCP", "SYN", "ACK", "半连接队列", "全连接队列"],
     "四次挥手": ["TCP", "FIN", "TIME_WAIT", "CLOSE_WAIT", "2MSL"],
+    "被动关闭": ["CLOSE_WAIT", "四次挥手", "FIN", "close"],
     "拥塞": ["慢启动", "拥塞避免", "快重传", "快恢复", "cwnd"],
     "缺页": ["虚拟内存", "缺页中断", "页面置换", "LRU", "TLB"],
     "epoll": ["IO多路复用", "红黑树", "就绪链表", "LT水平触发", "ET边缘触发"],
+    "全量遍历": ["epoll", "select", "poll", "红黑树", "就绪链表"],
     "langgraph": ["StateGraph", "Checkpoint", "interrupt", "Human-in-the-loop"],
     "混合检索": ["Hybrid Search", "RRF", "pgvector", "BM25", "Rerank"],
 }

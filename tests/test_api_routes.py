@@ -80,7 +80,10 @@ async def test_fastapi_routes_auth_profile_rag_and_sse_contract() -> None:
             assert "CS-Mentor · Phase 1 开发者流式调试台" in pg_resp.text
 
             # 1.1 前端静态托管与 SPA 路由回退（/、/planner、静态资源与未知 /api 404 隔离）
-            if (app_root_dist := __import__("app.main", fromlist=["_FRONTEND_DIST"])._FRONTEND_DIST / "index.html").is_file():
+            if (
+                app_root_dist := __import__("app.main", fromlist=["_FRONTEND_DIST"])._FRONTEND_DIST
+                / "index.html"
+            ).is_file():
                 root_resp = await client.get("/")
                 assert root_resp.status_code == 200
                 assert "text/html" in root_resp.headers["content-type"]

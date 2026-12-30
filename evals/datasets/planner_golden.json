@@ -1,0 +1,56 @@
+[
+  {
+    "id": "plan_01",
+    "name": "2周极速冲刺（全科基础+核心）",
+    "learning_goal": "两周快速梳理计算机核心高频基础与 Agent 入门架构",
+    "target_weeks": 2,
+    "weekly_hours": 12,
+    "focus_subjects": [],
+    "revision_feedback": null
+  },
+  {
+    "id": "plan_02",
+    "name": "4周 Agent 工程师标准备战",
+    "learning_goal": "面向 Agent 应用开发岗位，系统攻克 RAG 混合检索、LangGraph 编排与数据库事务索引",
+    "target_weeks": 4,
+    "weekly_hours": 15,
+    "focus_subjects": ["llm_agent", "database", "dsa"],
+    "revision_feedback": null
+  },
+  {
+    "id": "plan_03",
+    "name": "4周后端开发专项（数据库+OS+网络）",
+    "learning_goal": "冲刺后端开发实习，重点突破 InnoDB 索引锁、Linux epoll 与 TCP 协议栈",
+    "target_weeks": 4,
+    "weekly_hours": 16,
+    "focus_subjects": ["database", "os", "network", "dsa"],
+    "revision_feedback": null
+  },
+  {
+    "id": "plan_04",
+    "name": "6周计算机四大件+Agent进阶",
+    "learning_goal": "6周稳扎稳打覆盖数据结构、操作系统、网络、数据库与大模型记忆编排",
+    "target_weeks": 6,
+    "weekly_hours": 14,
+    "focus_subjects": [],
+    "revision_feedback": null
+  },
+  {
+    "id": "plan_05",
+    "name": "8周全量知识树完整修习",
+    "learning_goal": "完整学透知识树全部核心与高阶考点，冲刺秋招 SP Offer",
+    "target_weeks": 8,
+    "weekly_hours": 18,
+    "focus_subjects": [],
+    "revision_feedback": null
+  },
+  {
+    "id": "plan_06",
+    "name": "5周计划 + HITL 人工打回重排",
+    "learning_goal": "兼顾数据库底层日志恢复与 LangGraph 状态追踪闭环",
+    "target_weeks": 5,
+    "weekly_hours": 15,
+    "focus_subjects": [],
+    "revision_feedback": "第一周节奏稍快，请把基础数据结构排稳后再进入高阶事务与状态机"
+  }
+]

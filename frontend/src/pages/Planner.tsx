@@ -1,14 +1,18 @@
 import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { ArrowRight, BookOpen, CalendarDays, Check, ChevronDown, CircleCheck, Clock3, Flag, ListChecks, Map, MessageSquare, Plus, Route, Sparkles, Target } from 'lucide-react'
+import {
+  BookOpen, CalendarDays, Check, ChevronDown, ChevronRight, Clock3, FilePenLine,
+  ListChecks, MessageSquareText, NotebookPen, Plus, RotateCcw, Sparkles, Target,
+} from 'lucide-react'
+import { planWeek } from '../workspace'
 import { api, ApiError, saveTrace, subjects, useSession } from '../lib'
 import { activateDemoPlan, createDemoPlan, demoNodes, flattenTree, lessonLink, useDashboardDemoPlan, type PlanRead, type StudyNode } from './planData'
 import { errorText, StudyFeedback } from './StudyFeedback'
 import './planner-quiz.css'
 
 type Profile = { target_role: string; weekly_hours: number; learning_goal: string | null }
-type Draft = { plan: PlanRead; previousWeeks: Record<string, number> }
+type Draft = { plan: PlanRead; changed: string[] }
 const suggestions = ['第一周学时太满，放缓节奏', '增加 Agent 检索与数据库并发练习']
 
 function readDraft(key: string): Draft | null {
@@ -20,58 +24,185 @@ function demoProfile(): Partial<Profile> {
 }
 
 function NewPlan({ profile, onSubmit, onCancel, busy }: {
-  profile: Partial<Profile>; onSubmit: (goal: string, weeks: number, hours: number) => void; onCancel?: () => void; busy: boolean
+  profile: Partial<Profile>
+  onSubmit: (goal: string, weeks: number, hours: number) => void
+  onCancel?: () => void
+  busy: boolean
 }) {
+  const [weeks, setWeeks] = useState('4')
+  const [hours, setHours] = useState(String(profile.weekly_hours || 10))
+  const [goal, setGoal] = useState(profile.learning_goal || `准备${profile.target_role || 'Agent 应用工程师'}面试，强化核心考点与项目实践。`)
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const data = new FormData(event.currentTarget)
-    onSubmit(String(data.get('goal')).trim(), Number(data.get('weeks')), Number(data.get('hours')))
+    if (goal.trim()) onSubmit(goal.trim(), Number(weeks), Number(hours))
   }
-  return <form onSubmit={submit} className="panel study-card study-config">
-    <div className="study-head"><div className="study-icon"><Route /></div><div><h2>制定学习计划</h2><p>根据你的目标、学时和知识点依赖安排每周任务。</p></div></div>
+
+  return <form className="panel study-new" onSubmit={submit}>
     <fieldset disabled={busy}>
-      <label className="field">学习目标<textarea name="goal" required rows={3} maxLength={1000}
-        defaultValue={profile.learning_goal || `准备${profile.target_role || 'Agent 应用工程师'}面试，强化核心考点与项目实践。`} /></label>
-      <div className="form-grid"><label className="field">计划周期（周）<input name="weeks" type="number" min="1" step="1" required defaultValue={4} /></label>
-      <label className="field">每周学时（小时）<input type="number" name="hours" min="1" max="120" step="1" required defaultValue={profile.weekly_hours || 10} /></label></div>
-      <div className="study-actions">{onCancel && <button type="button" className="btn" onClick={onCancel}>返回当前计划</button>}
-      <button className="btn primary" type="submit"><Sparkles size={16} />生成计划草稿</button></div>
+      <h2>制定新计划</h2>
+      <label className="field">学习目标
+        <textarea required rows={4} maxLength={1000} placeholder="准备哪些面试？想攻克哪些难点？"
+          value={goal} onChange={e => setGoal(e.target.value)}/>
+      </label>
+      <div className="study-fields">
+        <label className="field">计划周期（周）
+          <input type="number" min="1" required value={weeks} onChange={e => setWeeks(e.target.value)}/>
+        </label>
+        <label className="field">每周投入（小时）
+          <input type="number" min="1" max="120" required value={hours} onChange={e => setHours(e.target.value)}/>
+        </label>
+      </div>
+      <div className="study-actions">
+        {onCancel && <button type="button" className="btn" onClick={onCancel}>返回当前计划</button>}
+        <button className="btn primary" disabled={!goal.trim()}><Sparkles size={16}/>生成计划草稿</button>
+      </div>
     </fieldset>
+    <aside>
+      <span className="study-kicker"><CalendarDays size={17}/>预计总投入</span>
+      <strong>{weeks && hours ? Number(hours) * Number(weeks) : '—'} <small>小时</small></strong>
+      <p>先查看每周安排，再决定是否调整。确认后，新计划会出现在学习总览。</p>
+      <Link to="/account" className="study-link">调整学习画像<ChevronRight size={15}/></Link>
+    </aside>
   </form>
 }
 
-function Roadmap({ plan, nodes, previousWeeks }: { plan: PlanRead; nodes: StudyNode[]; previousWeeks: Record<string, number> }) {
+function PlanSummary({ plan }: { plan: PlanRead }) {
+  const currentDraft = plan.status === 'draft'
+  const count = plan.items.filter(item => item.status === 'completed').length
+  const rate = Math.round(count * 100 / (plan.items.length || 1))
+  return <section className="panel study-summary">
+    <div>
+      <div className="study-title">
+        <h2>{plan.title}</h2>
+        <span className={'study-badge ' + (currentDraft ? 'amber' : '')}>
+          {currentDraft ? '待确认' : rate === 100 ? '已完成' : '进行中'} · 第 {plan.version} 版
+        </span>
+      </div>
+      {plan.goal_summary && <p>{plan.goal_summary}</p>}
+      <div className="study-meta">
+        <span><CalendarDays size={15}/>{plan.target_weeks} 周</span>
+        <span><Clock3 size={15}/>每周 {plan.weekly_hours} 小时</span>
+        <span><ListChecks size={15}/>{currentDraft ? `${plan.items.length} 项任务` : `已完成 ${count} / ${plan.items.length} 项`}</span>
+        {plan.confirmed_at && <span>{new Date(plan.confirmed_at).toLocaleDateString('zh-CN')} 生效</span>}
+      </div>
+    </div>
+    {!currentDraft && <div className="study-progress" role="progressbar" aria-valuenow={rate} aria-label="整体完成度">
+      <svg viewBox="0 0 100 100" aria-hidden="true">
+        <circle cx="50" cy="50" r="45" stroke="var(--accent-soft)"/>
+        <circle cx="50" cy="50" r="45" pathLength="100" stroke="var(--accent)" strokeLinecap="round"
+          strokeDasharray={`${rate} 100`} transform="rotate(-90 50 50)"/>
+      </svg>
+      <strong>{rate}<small>%</small></strong>
+      <span>总进度</span>
+    </div>}
+  </section>
+}
+
+function Roadmap({ plan, nodes, changed }: { plan: PlanRead; nodes: StudyNode[]; changed: string[] }) {
+  const active = plan.status === 'active'
+  const currentWeek = active ? planWeek(plan) : 1
   const weeks = [...new Set(plan.items.map(item => item.week_number))].sort((a, b) => a - b)
-  const [closedWeeks, setClosedWeeks] = useState<number[]>([])
-  const statusLabels: Record<string, string> = { pending: '待学习', in_progress: '进行中', completed: '已完成' }
-  return <section className="study-roadmap" aria-label="按周学习路线">
-    <div className="study-section-title"><h2>每周学习路线</h2><span>{plan.items.length} 个任务</span></div>
-    {weeks.map(week => {
-      const tasks = plan.items.filter(item => item.week_number === week).sort((a, b) => a.order_index - b.order_index)
-      const collapsed = closedWeeks.includes(week)
-      return <section key={week} className="panel study-week">
-        <button type="button" className="study-week-head" aria-expanded={!collapsed} onClick={() => setClosedWeeks(collapsed ? closedWeeks.filter(n => n !== week) : [...closedWeeks, week])}>
-          <span className="study-week-number">{String(week).padStart(2, '0')}</span><span>第 {week} 周</span>
-          <small>{tasks.length} 个任务 · {Number(tasks.reduce((sum, item) => sum + item.estimated_hours, 0).toFixed(1))} h</small><ChevronDown size={17} className={collapsed ? 'study-closed' : ''} />
+  const [week, setWeek] = useState(weeks.find(w => w >= currentWeek) ?? weeks.at(-1))
+  const tasks = plan.items.filter(item => item.week_number === week).sort((a, b) => a.order_index - b.order_index)
+  const hours = Number(tasks.reduce((total, item) => total + item.estimated_hours, 0).toFixed(1))
+  if (!week) return <StudyFeedback tone="warning">当前计划中还没有学习任务。</StudyFeedback>
+
+  return <div className="study-route">
+    <nav className="panel study-weeks" aria-label="按周查看学习任务">
+      <h2>每周安排</h2>
+      {weeks.map(w => {
+        const items = plan.items.filter(item => item.week_number === w)
+        const done = items.filter(item => item.status === 'completed').length
+        const updated = items.some(item => changed.includes(item.knowledge_node_id))
+        return <button key={w} aria-current={w === week ? 'step' : undefined} onClick={() => setWeek(w)}>
+          <span className="study-week-label">第 {w} 周
+            {active && w === currentWeek && <small>本周</small>}
+            {updated && <small>有调整</small>}
+          </span>
+          <span className="study-count">{active ? `${done} / ${items.length}` : `${items.length} 项`}</span>
+          {done === items.length ? <Check size={15}/> : <ChevronRight size={15}/>}
         </button>
-        {!collapsed && <div className="study-week-items">{tasks.map(item => {
+      })}
+    </nav>
+    <section className="panel study-roadmap">
+      <div className="study-week-head">
+        <h2>第 {week} 周</h2>
+        <span>{tasks.length} 项任务 · 预计 {hours} 小时</span>
+        <select aria-label="切换周次" value={week} onChange={e => setWeek(Number(e.target.value))}>
+          {weeks.map(w => <option key={w} value={w}>第 {w} 周{active && w === currentWeek ? '（本周）' : ''}</option>)}
+        </select>
+      </div>
+      <ol className="study-timeline">
+        {tasks.map((item, i) => {
           const node = nodes.find(entry => entry.id === item.knowledge_node_id)
-          const changed = plan.version > 1 && Object.keys(previousWeeks).length > 0 && previousWeeks[item.knowledge_node_id] !== week
-          return <article className="study-task" key={item.id}>
-            <span className={`study-dot ${item.status}`}>{item.status === 'completed' && <Check size={10}/>}</span>
-            <div className="study-task-body"><div className="study-meta">
-              {node && <span>{subjects[node.subject] || node.subject}</span>}
-              {plan.status === 'active' && <span className={`study-status ${item.status}`}>{statusLabels[item.status] || item.status}</span>}
-              {changed && <span className="study-change">本次调整</span>}</div>
-              <h3>{node?.name || `知识点 ${item.knowledge_node_id}`}</h3>
-              <div className="study-meta"><span><Clock3 size={13}/>{item.estimated_hours} 小时</span><span><Target size={13}/>目标掌握度 {Math.round(item.target_mastery * 100)}%</span></div>
-              <details className="study-reason"><summary>排课理由与学习目标</summary>{item.reason && <p>{item.reason}</p>}<ul>{item.learning_objectives.map((goal, index) => <li key={index}>{goal}</li>)}</ul></details>
-              {node && plan.status === 'active' && <div className="study-task-actions"><Link to={lessonLink('/tutor', node, item, plan)}><BookOpen size={14}/>进入精讲</Link><Link to={lessonLink('/quiz', node, item, plan)}>开始测验<ArrowRight size={13}/></Link></div>}
+          const status = item.status
+          const hasGoals = item.reason || item.learning_objectives.length > 0
+          return <li key={item.id} className={'study-task ' + status}>
+            <span className="study-marker">{status === 'completed' ? <Check size={15}/> : i + 1}</span>
+            <div>
+              <div className="study-title">
+                <h3>{node?.name || '知识点信息待加载'}</h3>
+                {active && <span className={'study-badge ' + status}>{status === 'completed' ? '已完成' : status === 'in_progress' ? '进行中' : '待学习'}</span>}
+                {changed.includes(item.knowledge_node_id) && <span className="study-badge amber">本次调整</span>}
+              </div>
+              <div className="study-meta">
+                {node && <span>{subjects[node.subject] || node.subject}</span>}
+                <span><Clock3 size={13}/>{item.estimated_hours} 小时</span>
+                <span><Target size={13}/>目标掌握度 {Math.round(item.target_mastery * 100)}%</span>
+              </div>
+              {hasGoals && <details className="study-details">
+                <summary>排课理由与学习目标<ChevronDown size={14}/></summary>
+                {item.reason && <p>{item.reason}</p>}
+                {item.learning_objectives.length > 0 && <ul>{item.learning_objectives.map((goal, j) => <li key={j}>{goal}</li>)}</ul>}
+              </details>}
             </div>
-          </article>
-        })}</div>}
-      </section>
-    })}
+            {node && active && <div className="study-task-links">
+              <Link className="btn" to={lessonLink('/quiz', node, item, plan)}><NotebookPen size={15}/>测验</Link>
+              <Link className={status === 'in_progress' ? 'btn primary' : 'btn'} to={lessonLink('/tutor', node, item, plan)}>
+                <BookOpen size={15}/>{status === 'completed' ? '复习' : status === 'in_progress' ? '继续学习' : '去学习'}
+              </Link>
+            </div>}
+          </li>
+        })}
+      </ol>
+    </section>
+  </div>
+}
+
+function Review({ plan, busy, onReview }: {
+  plan: PlanRead
+  busy: boolean
+  onReview: (approved: boolean, feedback?: string) => void
+}) {
+  const [editing, setEditing] = useState(false)
+  const [feedback, setFeedback] = useState('')
+  return <section className="panel study-review">
+    <div className="study-review-head">
+      <h2><FilePenLine size={19}/>确认每周安排</h2>
+      <div className="study-actions">
+        <button className="btn" disabled={busy} aria-expanded={editing} onClick={() => setEditing(!editing)}>
+          <MessageSquareText size={15}/>{editing ? '收起修改意见' : '提出修改'}
+        </button>
+        {!editing && <button className="btn primary" disabled={busy} onClick={() => onReview(true)}><Check size={16}/>确认并激活计划</button>}
+      </div>
+    </div>
+    {editing && <fieldset disabled={busy}>
+      <label className="field">修改意见
+        <textarea rows={2} maxLength={2000} value={feedback} onChange={e => setFeedback(e.target.value)}
+          placeholder="哪些任务需要提前或推迟？"/>
+      </label>
+      <div className="study-suggestions">
+        {suggestions.map(text => <button key={text} type="button" onClick={() => setFeedback(text)}>{text}</button>)}
+        <button className="btn" disabled={!feedback.trim()} onClick={() => onReview(false, feedback.trim())}>
+          <RotateCcw size={15}/>重新安排
+        </button>
+      </div>
+    </fieldset>}
+    {plan.feedback_history.length > 0 && <details className="study-details">
+      <summary>查看修改记录（{plan.feedback_history.length}）<ChevronDown size={14}/></summary>
+      {plan.feedback_history.map((entry, index) => <p key={index}>第 {entry.version} 版 · {entry.feedback || '调整计划安排'}</p>)}
+    </details>}
   </section>
 }
 
@@ -82,7 +213,7 @@ export default function Planner() {
   const [draft, setDraft] = useState<Draft | null>(() => readDraft(draftKey))
   const [creating, setCreating] = useState(false)
   const [busy, setBusy] = useState('')
-  const [feedback, setFeedback] = useState('')
+  const [showActive, setShowActive] = useState(false)
   const [message, setMessage] = useState('')
   const [failure, setFailure] = useState('')
   const demoPlan = useDashboardDemoPlan()
@@ -95,10 +226,8 @@ export default function Planner() {
   const tree = useQuery({ queryKey: ['tree'], enabled: !demo, queryFn: () => api<{ tree: StudyNode[] }>('/knowledge/tree') })
   const profile = useQuery({ queryKey: ['profile'], enabled: !demo, queryFn: () => api<{ profile: Profile }>('/profile') })
   const active = demo ? demoPlan : current.data
-  const plan = draft?.plan ?? active
+  const plan = showActive && active ? active : draft?.plan ?? active
   const isDraft = plan?.status === 'draft'
-  const completed = plan?.items.filter(item => item.status === 'completed').length || 0
-  const completion = plan?.items.length ? Math.round(completed / plan.items.length * 100) : 0
   const nodes = demo ? demoNodes : flattenTree(tree.data?.tree ?? [])
 
   function storeDraft(value: Draft | null) {
@@ -113,11 +242,11 @@ export default function Planner() {
       const next = demo ? createDemoPlan(goal, weeks, hours) : await api<PlanRead>('/plans/generate', {
         method: 'POST', body: JSON.stringify({ learning_goal: goal, target_weeks: weeks, weekly_hours: hours }),
       })
-      storeDraft({ plan: next, previousWeeks: {} }); setCreating(false); setFeedback('')
+      storeDraft({ plan: next, changed: [] }); setCreating(false); setShowActive(false)
       saveTrace('生成学习计划', { plan_id: next.id, version: next.version, node: 'human_review', tasks: next.items.length, mode: demo ? 'demo' : 'api' })
     } catch (error) { setFailure(errorText(error)) } finally { setBusy('') }
   }
-  async function review(approved: boolean) {
+  async function review(approved: boolean, feedback = '') {
     if (busy || !draft || (!approved && !feedback.trim())) return
     const previous = draft.plan
     setBusy(approved ? 'approve' : 'revise'); setMessage(''); setFailure('')
@@ -154,8 +283,14 @@ export default function Planner() {
         if (!demo) cache.setQueryData(['plan'], next)
         storeDraft(null); void cache.invalidateQueries({ queryKey: ['plan'] }); setMessage('学习计划已生效，可以开始第一项任务。')
       } else {
-        storeDraft({ plan: next, previousWeeks: Object.fromEntries(previous.items.map(item => [item.knowledge_node_id, item.week_number])) })
-        setFeedback(''); setMessage(`已生成第 ${next.version} 版草稿，请核对本轮调整。`)
+        const changed = next.items.filter(item => {
+          const old = previous.items.find(entry => entry.knowledge_node_id === item.knowledge_node_id)
+          return !old || old.week_number !== item.week_number || old.estimated_hours !== item.estimated_hours
+            || old.reason !== item.reason || old.target_mastery !== item.target_mastery
+            || JSON.stringify(old.learning_objectives) !== JSON.stringify(item.learning_objectives)
+        }).map(item => item.knowledge_node_id)
+        storeDraft({ plan: next, changed })
+        setMessage(`已生成第 ${next.version} 版草稿，请核对本轮调整。`)
       }
       saveTrace(approved ? '激活学习计划' : '重排学习计划', { plan_id: next.id, version: next.version, status: next.status, node: approved ? 'END' : 'human_review', mode: demo ? 'demo' : 'api' })
     } catch (error) {
@@ -164,32 +299,45 @@ export default function Planner() {
       } else setFailure(errorText(error))
     } finally { setBusy('') }
   }
+
+  function toggleDraft() {
+    setShowActive(!showActive)
+    setMessage('')
+    setFailure('')
+  }
+  const configuring = creating || (!plan && !current.isPending && !current.isError)
+
   return <div className="study-page">
-    <header className="page-heading study-page-heading"><div><span className="eyebrow">LEARNING PLANNER</span><h1>学习计划</h1><p>规划每周学习路线，追踪每个知识点的掌握进度。</p></div>
-      {plan && !isDraft && !creating && <button type="button" className="btn" onClick={() => { setCreating(true); setMessage(''); setFailure('') }}><Plus size={16}/>制定新计划</button>}</header>
-    {message && <div className="notice" role="status"><CircleCheck size={16}/>{message}</div>}
-    {failure && <div className="notice study-warning" role="alert">{failure}</div>}
-    {busy && <StudyFeedback key={busy} steps={busy === 'approve' ? ['正在确认计划', '正在同步计划状态'] : ['正在读取学习画像', '正在组织知识点与先修关系', '正在整理每周学习任务']}/>}
-    {!demo && !draft && current.isPending ? <StudyFeedback steps={['正在加载当前计划']}/> :
-      !demo && !draft && current.isError ? <div className="notice study-warning" role="alert">计划加载失败 · {errorText(current.error)}<button className="btn" onClick={() => void current.refetch()}>重试</button></div> :
-      creating || !plan ? <NewPlan key={demo ? 'demo' : profile.data?.profile.weekly_hours} profile={demo ? demoProfile() : profile.data?.profile || {}} busy={Boolean(busy)}
-        onSubmit={generate} onCancel={plan ? () => setCreating(false) : undefined}/> :
-      <>
-        <section className="panel study-plan-summary"><div className="study-summary-top"><span className="study-icon"><Map size={22}/></span><span className={`study-status ${isDraft ? 'draft' : 'completed'}`}>{isDraft ? '待你审核' : '执行中'} · V{plan.version}</span></div>
-          <h2>{plan.title}</h2><p>{plan.goal_summary}</p>
-          <div className="study-plan-facts"><span><CalendarDays size={15}/>{plan.target_weeks} 周</span><span><Clock3 size={15}/>每周 {plan.weekly_hours} 小时</span><span><ListChecks size={15}/>{plan.items.length} 个任务</span></div>
-          {isDraft ? <div className="study-draft-note"><Flag size={15}/>Planner 已生成草稿，等待你确认或提出修改意见。</div> :
-            <div className="study-plan-progress"><span>整体完成进度 <b>{completed} / {plan.items.length} 项</b></span><div className="study-meter"><i style={{width: `${completion}%`}}/></div>
-            {plan.confirmed_at && <small>{new Date(plan.confirmed_at).toLocaleDateString('zh-CN')} 生效</small>}</div>}
-        </section>
-        {!demo && tree.isError && <div className="notice study-warning">知识点目录加载失败。<button className="btn" onClick={() => void tree.refetch()}>重新加载</button></div>}
-        <Roadmap key={plan.id} plan={plan} nodes={nodes} previousWeeks={draft?.previousWeeks || {}}/>
-        {isDraft && <section className="panel study-card"><div className="study-head"><div className="study-icon"><MessageSquare size={20}/></div><div><h2>审核计划</h2><p>确认后本计划会出现在学习总览中。</p></div></div>
-          {plan.feedback_history.length > 0 && <details className="study-history"><summary>修改记录 · {plan.feedback_history.length} 轮</summary><ol>{plan.feedback_history.map((entry, index) => <li key={index}><b>V{entry.version}</b> {entry.feedback || '调整计划安排'}</li>)}</ol></details>}
-          <label className="field">修改意见<textarea rows={2} maxLength={2000} value={feedback} onChange={event => setFeedback(event.target.value)} placeholder="希望优先练习哪些知识点？" /></label>
-          <div className="study-chips">{suggestions.map(text => <button className="study-chip" type="button" key={text} onClick={() => setFeedback(text)}>{text}</button>)}</div>
-          <div className="study-actions"><button className="btn" disabled={!!busy || !feedback.trim()} onClick={() => void review(false)}>重新安排</button><button className="btn primary" disabled={!!busy} onClick={() => void review(true)}><Check size={16}/>确认并激活计划</button></div>
-        </section>}
+    <header className="page-heading">
+      <div>
+        <h1>学习计划</h1>
+        <p>{configuring ? '设定学习目标和每周可用时间，生成一份可调整的草稿。'
+          : isDraft ? '逐周核对草稿，确认后再启用新计划。' : '按周查看任务，测验达到目标掌握度后自动完成任务。'}</p>
+      </div>
+      {!creating && draft && active && <button className="btn" disabled={!!busy} onClick={toggleDraft}>
+        <FilePenLine size={16}/>{showActive ? '查看草稿' : '查看当前计划'}
+      </button>}
+      {!creating && active && !draft && <button className="btn" onClick={() => { setCreating(true); setMessage(''); setFailure('') }}>
+        <Plus size={16}/>制定新计划
+      </button>}
+    </header>
+    {message && <StudyFeedback tone="success">{message}</StudyFeedback>}
+    {failure && <StudyFeedback tone="warning">{failure}</StudyFeedback>}
+    {busy && <StudyFeedback>{busy === 'approve' ? '正在启用学习计划…' : busy === 'generate' ? '正在根据你的目标安排每周任务…' : '正在按修改意见重新安排任务…'}</StudyFeedback>}
+    {!demo && !draft && current.isPending ? <StudyFeedback>正在加载当前计划…</StudyFeedback>
+      : !demo && !draft && current.isError ? <StudyFeedback tone="warning">{errorText(current.error)}
+        <button className="study-link" onClick={() => void current.refetch()}>重试</button>
+      </StudyFeedback>
+      : creating || !plan ? !demo && profile.isPending ? <StudyFeedback>正在读取学习画像…</StudyFeedback> :
+        <NewPlan profile={demo ? demoProfile() : profile.data?.profile || {}} busy={!!busy}
+          onSubmit={generate} onCancel={plan ? () => { setCreating(false); setFailure('') } : undefined}/>
+      : <>
+        <PlanSummary plan={plan}/>
+        {isDraft && <Review key={plan.version} plan={plan} busy={!!busy} onReview={review}/>}
+        {!demo && tree.isError && <StudyFeedback tone="warning">知识点目录加载失败。
+          <button className="study-link" onClick={() => void tree.refetch()}>重新加载</button>
+        </StudyFeedback>}
+        <Roadmap key={plan.id + '-' + plan.version} plan={plan} nodes={nodes} changed={isDraft ? draft?.changed ?? [] : []}/>
       </>}
   </div>
 }

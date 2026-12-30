@@ -63,14 +63,9 @@ class AgenticRagPipeline:
             enabled=req.enable_rerank,
         )
 
-        # 6. 证据充分性判定（防止无相关知识时强行编造）
+        # 6. 证据充分性判定（防止无相关知识时仅凭单个常见词误命中而强行编造）
         evidence_ok = bool(
-            top_items
-            and (
-                top_items[0].rerank_score >= 0.25
-                or top_items[0].fts_score > 0.01
-                or top_items[0].vector_score >= 0.30
-            )
+            top_items and (top_items[0].rerank_score >= 0.25 or top_items[0].vector_score >= 0.30)
         )
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
 

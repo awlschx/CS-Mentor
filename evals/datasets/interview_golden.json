@@ -1,0 +1,227 @@
+[
+  {
+    "id": "iv_01",
+    "scenario": "中间轮次·完整覆盖全部采分点 -> 直接换下一考点",
+    "current_turn": 1,
+    "max_turns": 4,
+    "followup_depth": 0,
+    "topic": {
+      "code": "database.tx.mvcc_locks",
+      "name": "InnoDB MVCC 与幻读",
+      "subject": "database",
+      "difficulty": 3,
+      "key_concepts": ["ReadView", "Undo Log", "Next-Key Lock"]
+    },
+    "question": "请系统讲讲 InnoDB 在可重复读级别下如何协同解决快照读与当前读的幻读问题？",
+    "scoring_rubric": [
+      "准确阐明「ReadView」在一致性快照读中的可见性判断机制",
+      "准确阐明「Undo Log」版本链如何串联历史事务版本",
+      "准确阐明「Next-Key Lock」在当前读下如何锁住记录与间隙"
+    ],
+    "answer": "InnoDB 区分快照读和当前读：普通 SELECT 快照读复用事务首次生成的 ReadView，顺着每行隐藏指针串联的 Undo Log 版本链找到可见历史版本；而 SELECT FOR UPDATE 等当前读则依赖 Next-Key Lock 临键锁同时锁住索引记录与区间间隙，阻止并发插入产生幻读。",
+    "expected_score_band": [80.0, 100.0],
+    "expected_route": "next_question"
+  },
+  {
+    "id": "iv_02",
+    "scenario": "中间轮次·追问后完整补齐底层机制 -> 换下一考点",
+    "current_turn": 2,
+    "max_turns": 4,
+    "followup_depth": 1,
+    "topic": {
+      "code": "os.io.epoll_multiplexing",
+      "name": "Linux epoll 多路复用",
+      "subject": "os",
+      "difficulty": 4,
+      "key_concepts": ["红黑树", "ep_poll_callback", "rdllist"]
+    },
+    "question": "epoll 在内核里靠什么数据结构和回调机制避免每次 O(N) 线性遍历？",
+    "scoring_rubric": [
+      "准确阐明「红黑树」按 O(logN) 管理被监听的文件描述符",
+      "准确阐明「ep_poll_callback」中断回调唤醒机制",
+      "准确阐明「rdllist」就绪双向链表实现近似 O(1) 获取活跃事件"
+    ],
+    "answer": "epoll_ctl 把监听的 fd 插入内核红黑树避免重复拷贝，并向驱动注册 ep_poll_callback 回调函数；当网卡数据到达时中断触发回调直接把就绪 fd 挂入 rdllist 就绪双向链表，epoll_wait 只需检查 rdllist 是否非空即可。",
+    "expected_score_band": [80.0, 100.0],
+    "expected_route": "next_question"
+  },
+  {
+    "id": "iv_03",
+    "scenario": "中间轮次·只答出 1/3 采分点存在明显遗漏 -> 触发第 1 次追问",
+    "current_turn": 1,
+    "max_turns": 4,
+    "followup_depth": 0,
+    "topic": {
+      "code": "database.tx.mvcc_locks",
+      "name": "InnoDB MVCC 与幻读",
+      "subject": "database",
+      "difficulty": 3,
+      "key_concepts": ["ReadView", "Undo Log", "Next-Key Lock"]
+    },
+    "question": "请系统讲讲 InnoDB 在可重复读级别下如何协同解决快照读与当前读的幻读问题？",
+    "scoring_rubric": [
+      "准确阐明「ReadView」在一致性快照读中的可见性判断机制",
+      "准确阐明「Undo Log」版本链如何串联历史事务版本",
+      "准确阐明「Next-Key Lock」在当前读下如何锁住记录与间隙"
+    ],
+    "answer": "主要就是靠生成 ReadView 读视图来判断哪些事务的数据能被当前查询看见。",
+    "expected_score_band": [25.0, 65.0],
+    "expected_route": "ask_followup"
+  },
+  {
+    "id": "iv_04",
+    "scenario": "中间轮次·只答出 2MSL 第一个原因漏掉旧报文消亡 -> 触发追问",
+    "current_turn": 2,
+    "max_turns": 4,
+    "followup_depth": 0,
+    "topic": {
+      "code": "network.tcp.handshake_wave",
+      "name": "TCP 四次挥手与 TIME_WAIT",
+      "subject": "network",
+      "difficulty": 3,
+      "key_concepts": ["重传 FIN", "旧滞留报文消亡"]
+    },
+    "question": "为什么 TCP 四次挥手主动关闭方在发送最后一个 ACK 后必须维持 TIME_WAIT 等待 2MSL？",
+    "scoring_rubric": [
+      "说明防止最后一个 ACK 丢失时能在 2MSL 内收到对端重传 FIN",
+      "说明使本连接产生的所有旧滞留报文消亡防止污染复用四元组的新连接"
+    ],
+    "answer": "为了防止最后发出去的那个 ACK 丢包，如果丢了对端会超时重传 FIN，主动关闭方还能再回一次 ACK。",
+    "expected_score_band": [35.0, 75.0],
+    "expected_route": "ask_followup"
+  },
+  {
+    "id": "iv_05",
+    "scenario": "中间轮次·第 1 次追问仍漏核心组件 -> 触发第 2 次追问",
+    "current_turn": 2,
+    "max_turns": 4,
+    "followup_depth": 1,
+    "topic": {
+      "code": "llm_agent.orchestration.langgraph",
+      "name": "LangGraph 断点恢复",
+      "subject": "llm_agent",
+      "difficulty": 4,
+      "key_concepts": ["thread_id", "interrupt", "AsyncPostgresSaver"]
+    },
+    "question": "跨天人工审核场景下，LangGraph 如何挂起并在原位置恢复状态？",
+    "scoring_rubric": [
+      "准确阐明「thread_id」隔离并定位对应的持久化会话",
+      "准确阐明「interrupt」显式挂起与 Command resume 恢复机制",
+      "准确阐明「AsyncPostgresSaver」将每个超级步状态快照落库"
+    ],
+    "answer": "每次请求带上同一个 thread_id 就能找到之前的会话上下文记录。",
+    "expected_score_band": [20.0, 60.0],
+    "expected_route": "ask_followup"
+  },
+  {
+    "id": "iv_06",
+    "scenario": "中间轮次·候选人明确表示不会/忘了 -> 低分并给出引导追问",
+    "current_turn": 1,
+    "max_turns": 4,
+    "followup_depth": 0,
+    "topic": {
+      "code": "llm_agent.rag.hybrid_search",
+      "name": "RRF 混合检索融合",
+      "subject": "llm_agent",
+      "difficulty": 3,
+      "key_concepts": ["倒数秩 RRF", "k=60", "Cross-Encoder"]
+    },
+    "question": "向量检索与全文检索分数尺度不同，RRF 倒数秩融合是如何计算的？",
+    "scoring_rubric": [
+      "说明按各自排名计算倒数秩 RRF 消除原始分数量纲差异",
+      "说明平滑常数 k=60 的防头部极端支配作用",
+      "说明召回后衔接 Cross-Encoder 二次精排"
+    ],
+    "answer": "这个公式我不太清楚，忘了具体是怎么融合的。",
+    "expected_score_band": [0.0, 25.0],
+    "expected_route": "ask_followup"
+  },
+  {
+    "id": "iv_07",
+    "scenario": "中间轮次·仍有遗漏但追问已满 2 次上限 -> 停止纠缠切换下一考点",
+    "current_turn": 2,
+    "max_turns": 4,
+    "followup_depth": 2,
+    "topic": {
+      "code": "network.tcp.congestion_control",
+      "name": "TCP 拥塞控制",
+      "subject": "network",
+      "difficulty": 4,
+      "key_concepts": ["3 个重复 ACK", "ssthresh 减半"]
+    },
+    "question": "触发快重传的条件是什么？进入快恢复时窗口如何调整？",
+    "scoring_rubric": [
+      "说明连续收到 3 个重复 ACK 立即重传而不必等定时器超时",
+      "说明将 ssthresh 减半并把 cwnd 设为新阈值而非直接重置为 1"
+    ],
+    "answer": "连续收到 3 个重复 ACK 就会触发立即重传。",
+    "expected_score_band": [35.0, 75.0],
+    "expected_route": "next_question"
+  },
+  {
+    "id": "iv_08",
+    "scenario": "最后一轮·主问题有漏洞且未达追问上限 -> 末轮依然允许追问（不占轮数）",
+    "current_turn": 4,
+    "max_turns": 4,
+    "followup_depth": 0,
+    "topic": {
+      "code": "os.io.epoll_multiplexing",
+      "name": "epoll ET 边缘触发",
+      "subject": "os",
+      "difficulty": 4,
+      "key_concepts": ["边缘状态变化通知一次", "非阻塞 IO 循环读到 EAGAIN"]
+    },
+    "question": "为什么使用 epoll ET 边缘触发模式时容易发生事件漏读或连接卡死？",
+    "scoring_rubric": [
+      "说明 ET 仅在缓冲区边缘状态变化瞬间通知一次",
+      "说明必须搭配非阻塞 IO 循环读到 EAGAIN 才能排空缓冲区"
+    ],
+    "answer": "因为 ET 在边缘状态变化时只会通知应用程序一次，没读完下次也不提醒。",
+    "expected_score_band": [35.0, 75.0],
+    "expected_route": "ask_followup"
+  },
+  {
+    "id": "iv_09",
+    "scenario": "最后一轮·追问回答完整扎实 -> 直接生成结场报告",
+    "current_turn": 4,
+    "max_turns": 4,
+    "followup_depth": 1,
+    "topic": {
+      "code": "os.io.epoll_multiplexing",
+      "name": "epoll ET 边缘触发",
+      "subject": "os",
+      "difficulty": 4,
+      "key_concepts": ["非阻塞 Socket", "EAGAIN"]
+    },
+    "question": "追问：那在 ET 模式下读写代码必须遵循什么规范才能彻底避免漏读和阻塞？",
+    "scoring_rubric": [
+      "将文件描述符设置为非阻塞 Socket 防止最后一次读挂起线程",
+      "在就绪事件里循环 read 直到返回 EAGAIN 代表缓冲区已读空"
+    ],
+    "answer": "必须把连接设为非阻塞 Socket，每次收到可读事件后在 while 循环里持续读取数据，一直读到系统调用返回 EAGAIN 错误码为止，确保内核接收缓冲区彻底排空且不会阻塞工作线程。",
+    "expected_score_band": [80.0, 100.0],
+    "expected_route": "generate_report"
+  },
+  {
+    "id": "iv_10",
+    "scenario": "最后一轮·追问已达 2 次上限仍未答出 -> 强制收敛进入结场报告",
+    "current_turn": 4,
+    "max_turns": 4,
+    "followup_depth": 2,
+    "topic": {
+      "code": "database.log.wal_crash_recovery",
+      "name": "Redo Log 与 Binlog 两阶段提交",
+      "subject": "database",
+      "difficulty": 4,
+      "key_concepts": ["prepare 阶段", "commit 阶段"]
+    },
+    "question": "追问：崩溃恢复时如果 Redo Log 处于 prepare 但 Binlog 已完整写入，InnoDB 会提交还是回滚？",
+    "scoring_rubric": [
+      "核对 prepare 状态的事务 XID 是否已在 Binlog 中完整落盘",
+      "说明只要 Binlog 完整即执行 commit 提交以保证主从数据一致"
+    ],
+    "answer": "不太确定，不会这一块崩溃恢复的判断细节。",
+    "expected_score_band": [0.0, 25.0],
+    "expected_route": "generate_report"
+  }
+]

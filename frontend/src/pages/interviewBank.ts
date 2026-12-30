@@ -87,6 +87,11 @@ export const tracks = [
   { id: 'backend', title: '后端工程开发', topics: ['index', 'tcp', 'io'] },
   { id: 'cs', title: '计算机基础', topics: ['tcp', 'io', 'index'] },
 ]
+
+export function interviewOutline(track: typeof tracks[number], rounds: number) {
+  return track.topics.slice(0, rounds / 2).map(key => topics[key].title)
+}
+
 export type Interview = {
   id: string; track: string; rounds: number; created: number; updated: number
   answers: string[]; draft: string; reviewed: string[]

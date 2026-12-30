@@ -15,7 +15,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           'react-vendor': ['react', 'react-dom', 'react-router-dom', '@tanstack/react-query', 'zustand'],
-          charts: ['recharts'],
+          math: ['remark-math', 'rehype-katex'],
           flow: ['@xyflow/react'],
           markdown: ['react-markdown', 'remark-gfm', 'rehype-highlight'],
         },

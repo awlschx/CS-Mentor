@@ -10,12 +10,16 @@ from app.schemas.profile import (
     LearnerProfileRead,
     LearnerProfileUpdate,
     ProfileOverviewResponse,
+    ResumeParseRequest,
 )
+from app.services.resume_service import parse_resume_text
 
 router = APIRouter(prefix="/profile", tags=["学习画像与掌握度总览 (Profile)"])
 
 
-@router.get("/mastery", response_model=list[KnowledgeMasteryRead], summary="查看知识点掌握度与复习时间")
+@router.get(
+    "/mastery", response_model=list[KnowledgeMasteryRead], summary="查看知识点掌握度与复习时间"
+)
 async def get_node_mastery(
     current_user: CurrentUser, session: DbSession
 ) -> list[KnowledgeMasteryRead]:
@@ -63,4 +67,21 @@ async def update_my_profile(
     updates = payload.model_dump(exclude_unset=True)
     if updates:
         profile = await repo.update_profile(profile, updates)
+    return LearnerProfileRead.model_validate(profile)
+
+
+@router.post(
+    "/resume",
+    response_model=LearnerProfileRead,
+    summary="解析简历文本并将结构化技术栈与项目经历存入长期画像",
+)
+async def upload_and_parse_resume(
+    payload: ResumeParseRequest,
+    current_user: CurrentUser,
+    session: DbSession,
+) -> LearnerProfileRead:
+    parsed = await parse_resume_text(payload.resume_text)
+    repo = UserRepository(session)
+    profile = await repo.get_or_create_profile(current_user.id)
+    profile = await repo.update_profile(profile, {"resume_parsed_json": parsed.model_dump()})
     return LearnerProfileRead.model_validate(profile)

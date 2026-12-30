@@ -96,7 +96,9 @@ def _build_fallback_question(
 ) -> LLMGeneratedQuestion:
     """未配置 LLM_API_KEY 时的确定性离线出题兜底."""
     concepts = list(node.key_concepts or []) or [node.name, "底层原理", "核心机制"]
-    evidence_snippet = chunks[0].content[:240].strip() if chunks else (node.description or node.name)
+    evidence_snippet = (
+        chunks[0].content[:240].strip() if chunks else (node.description or node.name)
+    )
 
     rubric = [f"准确阐明「{c}」在 {node.name} 中的作用与机制" for c in concepts[:4]]
     if len(rubric) < 2:
@@ -104,7 +106,9 @@ def _build_fallback_question(
 
     if question_type == "single_choice":
         options = [
-            QuizOptionItem(key="A", text=f"围绕 {', '.join(concepts[:2])} 构建核心机制（正确表述）"),
+            QuizOptionItem(
+                key="A", text=f"围绕 {', '.join(concepts[:2])} 构建核心机制（正确表述）"
+            ),
             QuizOptionItem(key="B", text=f"{node.name} 完全不涉及任何并发或状态开销"),
             QuizOptionItem(key="C", text=f"{node.name} 只能在线性扫描且无索引场景下生效"),
             QuizOptionItem(key="D", text=f"{node.name} 与 {node.subject} 底层数据结构无关"),
@@ -195,7 +199,9 @@ class QuizService:
         user_id: uuid.UUID,
         req: QuizGenerateRequest,
     ) -> QuizQuestionPublicRead:
-        node = await self.knowledge_repo.get_node_by_code(req.knowledge_node_code)#为什么用await异步而不是同步呢
+        node = await self.knowledge_repo.get_node_by_code(
+            req.knowledge_node_code
+        )  # 为什么用await异步而不是同步呢
         if node is None:
             raise ResourceNotFoundError(f"知识点编码不存在：{req.knowledge_node_code}")
 
@@ -272,9 +278,7 @@ class QuizService:
                     HumanMessage(content="\n\n".join(prompt_sections)),
                 ]
             )
-            normalized_options = (
-                raw_draft.options if req.question_type == "single_choice" else None
-            )
+            normalized_options = raw_draft.options if req.question_type == "single_choice" else None
             draft = raw_draft.model_copy(
                 update={
                     "question_type": req.question_type,
