@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, CircleAlert, CircleCheck, ClipboardCheck, Cpu, Database,
-  FileText, History, Laptop, MessagesSquare, Pause, Plus, RotateCcw, Send, Sparkles, Waypoints,
+  FileText, History, Laptop, LoaderCircle, MessagesSquare, Mic, Pause, Plus, RotateCcw, Send, Sparkles, Square, Waypoints,
 } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, saveTrace, useSession } from '../lib'
@@ -68,6 +68,179 @@ interface ProfileWithResume {
   target_role: string
   focus_subjects: string[]
   resume_parsed_json: ParsedResume | null
+}
+
+interface TranscriptionResponse {
+  text: string
+  model: string
+  latency_ms: number
+}
+
+function pickAudioMime(): { mime: string; ext: string } {
+  if (typeof MediaRecorder === 'undefined') return { mime: '', ext: 'webm' }
+  const candidates: [string, string][] = [
+    ['audio/webm;codecs=opus', 'webm'],
+    ['audio/webm', 'webm'],
+    ['audio/ogg;codecs=opus', 'ogg'],
+    ['audio/mp4', 'm4a'],
+  ]
+  for (const [mime, ext] of candidates) {
+    if (MediaRecorder.isTypeSupported(mime)) return { mime, ext }
+  }
+  return { mime: '', ext: 'webm' }
+}
+
+function VoiceAnswerControl({
+  disabled,
+  onTranscribed,
+}: {
+  disabled: boolean
+  onTranscribed: (text: string) => void
+}) {
+  const supported =
+    typeof window !== 'undefined' &&
+    typeof MediaRecorder !== 'undefined' &&
+    Boolean(navigator.mediaDevices?.getUserMedia)
+
+  const [phase, setPhase] = useState<'idle' | 'recording' | 'transcribing'>('idle')
+  const [seconds, setSeconds] = useState(0)
+  const [voiceError, setVoiceError] = useState('')
+
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const streamRef = useRef<MediaStream | null>(null)
+  const chunksRef = useRef<BlobPart[]>([])
+  const timerRef = useRef<number | null>(null)
+  const discardRef = useRef(false)
+
+  const releaseHardware = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current)
+      timerRef.current = null
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop())
+      streamRef.current = null
+    }
+    recorderRef.current = null
+  }, [])
+
+  useEffect(() => () => releaseHardware(), [releaseHardware])
+
+  async function startRecording() {
+    if (!supported || disabled || phase !== 'idle') return
+    setVoiceError('')
+    discardRef.current = false
+    chunksRef.current = []
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      streamRef.current = stream
+      const { mime, ext } = pickAudioMime()
+      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
+      recorderRef.current = recorder
+
+      recorder.ondataavailable = event => {
+        if (event.data && event.data.size > 0) chunksRef.current.push(event.data)
+      }
+
+      recorder.onstop = async () => {
+        const collected = chunksRef.current
+        chunksRef.current = []
+        const actualType = recorder.mimeType || mime || 'audio/webm'
+        releaseHardware()
+
+        if (discardRef.current) {
+          setPhase('idle')
+          return
+        }
+
+        const blob = new Blob(collected, { type: actualType })
+        if (!blob.size) {
+          setVoiceError('未采集到有效音频，请检查麦克风后重试。')
+          setPhase('idle')
+          return
+        }
+
+        setPhase('transcribing')
+        try {
+          const form = new FormData()
+          form.append('file', blob, `interview_voice.${ext}`)
+          const res = await api<TranscriptionResponse>('/interviews/transcribe', {
+            method: 'POST',
+            body: form,
+          })
+          saveTrace('面试语音转写', {
+            asr_model: res.model,
+            latency_ms: res.latency_ms,
+            chars: res.text.length,
+          })
+          onTranscribed(res.text)
+        } catch (err) {
+          setVoiceError(errorText(err))
+        } finally {
+          setPhase('idle')
+        }
+      }
+
+      recorder.start(250)
+      setSeconds(0)
+      setPhase('recording')
+      timerRef.current = window.setInterval(() => setSeconds(s => s + 1), 1000)
+    } catch {
+      releaseHardware()
+      setPhase('idle')
+      setVoiceError('无法访问麦克风，请在浏览器地址栏允许麦克风权限。')
+    }
+  }
+
+  function stopAndTranscribe() {
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      discardRef.current = false
+      recorderRef.current.stop()
+    }
+  }
+
+  function cancelRecording() {
+    discardRef.current = true
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      recorderRef.current.stop()
+    } else {
+      releaseHardware()
+      setPhase('idle')
+    }
+  }
+
+  if (!supported) return null
+
+  const timeStr = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
+
+  return <>
+    <div className="iv-voice">
+      {phase === 'idle' && (
+        <button type="button" className="iv-voice-btn" disabled={disabled} onClick={startRecording}>
+          <Mic size={14} />语音口述输入
+        </button>
+      )}
+      {phase === 'recording' && (
+        <>
+          <button type="button" className="iv-voice-btn recording" onClick={stopAndTranscribe}>
+            <i className="iv-voice-dot" aria-hidden="true" />
+            <span>正在录音 {timeStr} · 点击转文字</span>
+            <Square size={12} />
+          </button>
+          <button type="button" className="iv-voice-cancel" onClick={cancelRecording}>
+            取消
+          </button>
+        </>
+      )}
+      {phase === 'transcribing' && (
+        <button type="button" className="iv-voice-btn" disabled>
+          <LoaderCircle size={14} className="iv-voice-spin" />正在识别语音…
+        </button>
+      )}
+    </div>
+    {voiceError && <p role="alert" className="iv-voice-err">{voiceError}</p>}
+  </>
 }
 
 const liveTracks = [
@@ -445,7 +618,17 @@ function LiveRoom({
         )}
 
         <form onSubmit={e => { e.preventDefault(); submit() }}>
-          <label htmlFor="iv-live-answer">你的回答 <span>{draft.length} / 4000</span></label>
+          <div className="iv-answer-head">
+            <label htmlFor="iv-live-answer">你的回答 <span>{draft.length} / 4000</span></label>
+            <VoiceAnswerControl
+              disabled={busy}
+              onTranscribed={recognized => {
+                const prefix = draft.trimEnd()
+                const merged = (prefix ? `${prefix}\n${recognized}` : recognized).slice(0, 4000)
+                updateDraft(merged)
+              }}
+            />
+          </div>
           <textarea
             id="iv-live-answer"
             rows={7}

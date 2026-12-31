@@ -1,6 +1,7 @@
 import uuid
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, File, HTTPException, UploadFile, status
 
 from app.api.deps import CurrentUser, DbSession
 from app.schemas.interview import (
@@ -8,6 +9,14 @@ from app.schemas.interview import (
     InterviewReportRead,
     InterviewSessionPublicRead,
     InterviewStartRequest,
+    InterviewTranscriptionRead,
+)
+from app.services.asr_service import (
+    MAX_AUDIO_BYTES,
+    AsrNotConfiguredError,
+    AsrUpstreamError,
+    AsrValidationError,
+    transcribe_interview_audio,
 )
 from app.services.interview_service import (
     InterviewNotFoundError,
@@ -45,6 +54,41 @@ async def list_interviews(
     session: DbSession,
 ) -> list[InterviewSessionPublicRead]:
     return await InterviewService(session).list_sessions(user_id=current_user.id)
+
+
+@router.post(
+    "/transcribe",
+    response_model=InterviewTranscriptionRead,
+    summary="上传模拟面试口述音频并转写为文字（兼容 SenseVoice / Whisper）",
+)
+async def transcribe_voice_answer(
+    current_user: CurrentUser,
+    file: Annotated[
+        UploadFile,
+        File(description="浏览器录制的音频文件（webm / mp4 / wav / ogg，≤10MB）"),
+    ],
+) -> InterviewTranscriptionRead:
+    _ = current_user
+    audio_bytes = await file.read(MAX_AUDIO_BYTES + 1)
+    try:
+        return await transcribe_interview_audio(
+            audio_bytes=audio_bytes,
+            filename=file.filename,
+            content_type=file.content_type,
+        )
+    except AsrNotConfiguredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except AsrValidationError as exc:
+        code = (
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+            if len(audio_bytes) > MAX_AUDIO_BYTES
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+    except AsrUpstreamError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
 @router.get(

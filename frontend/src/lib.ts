@@ -34,7 +34,9 @@ export class ApiError extends Error {
 export async function apiResponse(path: string, options: RequestInit = {}) {
   const { token } = useSession.getState()
   const headers = new Headers(options.headers)
-  if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
   if (token) headers.set('Authorization', 'Bearer ' + token)
   let response: Response
   try {

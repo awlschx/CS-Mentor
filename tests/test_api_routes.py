@@ -180,9 +180,19 @@ async def test_fastapi_routes_auth_profile_rag_and_sse_contract() -> None:
                 prerequisites=["database.index.btree"],
                 children=[],
             )
-            with patch(
-                "app.repositories.knowledge_repo.KnowledgeRepository.build_knowledge_tree",
-                new=AsyncMock(return_value=(1, ["llm_agent"], [sample_node])),
+            with (
+                patch(
+                    "app.api.v1.knowledge.cache_get_json",
+                    new=AsyncMock(return_value=None),
+                ),
+                patch(
+                    "app.api.v1.knowledge.cache_set_json",
+                    new=AsyncMock(return_value=None),
+                ),
+                patch(
+                    "app.repositories.knowledge_repo.KnowledgeRepository.build_knowledge_tree",
+                    new=AsyncMock(return_value=(1, ["llm_agent"], [sample_node])),
+                ),
             ):
                 tree_resp = await client.get("/api/v1/knowledge/tree")
                 assert tree_resp.status_code == 200

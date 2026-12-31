@@ -65,6 +65,11 @@ async def system_health(session: DbSession) -> dict:
         "rerank_mode": (
             f"cloud ({settings.RERANK_MODEL})" if settings.has_rerank_key else "lexical_rrf_fusion"
         ),
+        "asr_mode": (
+            f"cloud ({settings.ASR_MODEL})"
+            if settings.has_asr_key
+            else "unconfigured (未配置 ASR_API_KEY)"
+        ),
         "observability_mode": (
             "langfuse + local_ring_buffer" if is_langfuse_active() else "local_ring_buffer"
         ),

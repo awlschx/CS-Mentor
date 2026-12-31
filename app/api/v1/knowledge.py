@@ -1,6 +1,12 @@
 from fastapi import APIRouter, Query, status
 
 from app.api.deps import DbSession
+from app.core.redis import (
+    KNOWLEDGE_TREE_CACHE_PREFIX,
+    cache_delete_prefix,
+    cache_get_json,
+    cache_set_json,
+)
 from app.repositories.knowledge_repo import KnowledgeRepository
 from app.schemas.knowledge import (
     DocumentIngestRequest,
@@ -27,13 +33,15 @@ async def seed_knowledge_base(
     session: DbSession,
     force_reindex: bool = Query(default=False, description="是否强制重新向量化已有种子文档"),
 ) -> SeedSummaryResponse:
-    return await SeedService(session).seed_all(force_reindex=force_reindex)
+    summary = await SeedService(session).seed_all(force_reindex=force_reindex)
+    await cache_delete_prefix(KNOWLEDGE_TREE_CACHE_PREFIX)
+    return summary
 
 
 @router.get(
     "/tree",
     response_model=KnowledgeTreeResponse,
-    summary="获取计算机学科知识点拓扑树及前置依赖关系",
+    summary="获取计算机学科知识点拓扑树及前置依赖关系（Redis 旁路缓存加速）",
 )
 async def get_knowledge_tree(
     session: DbSession,
@@ -41,8 +49,15 @@ async def get_knowledge_tree(
         default=None, description="按学科过滤，如 llm_agent/database/os/network/dsa"
     ),
 ) -> KnowledgeTreeResponse:
+    cache_key = f"{KNOWLEDGE_TREE_CACHE_PREFIX}{(subject or 'all').strip().lower() or 'all'}"
+    cached = await cache_get_json(cache_key)
+    if cached is not None:
+        return KnowledgeTreeResponse.model_validate(cached)
+
     total, subjects, tree = await KnowledgeRepository(session).build_knowledge_tree(subject=subject)
-    return KnowledgeTreeResponse(total_nodes=total, subjects=subjects, tree=tree)
+    resp = KnowledgeTreeResponse(total_nodes=total, subjects=subjects, tree=tree)
+    await cache_set_json(cache_key, resp.model_dump(mode="json"), ttl_seconds=600)
+    return resp
 
 
 @router.get(

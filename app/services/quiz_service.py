@@ -1,4 +1,5 @@
 import json
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -240,14 +241,8 @@ class QuizService:
         chunks = retrieve_resp.items
         source_chunk_ids = [str(c.chunk_id) for c in chunks]
 
-        if not settings.has_llm_key:
-            draft = _build_fallback_question(
-                node,
-                question_type=req.question_type,
-                difficulty=target_difficulty,
-                chunks=chunks,
-            )
-        else:
+        draft: LLMGeneratedQuestion | None = None
+        if settings.has_llm_key:
             evidence_text = (
                 "\n\n".join(
                     f"[证据 {i}] 《{c.document_title}》({c.heading_path})\n{c.content}"
@@ -267,24 +262,39 @@ class QuizService:
                     f"【该学生历史常见误区（请针对性设问检验）】\n{json.dumps(misconceptions, ensure_ascii=False)}"
                 )
 
-            llm = get_chat_model(temperature=0.3, streaming=False)
-            structured_llm = llm.with_structured_output(
-                LLMGeneratedQuestion,
-                method="function_calling",
-            )
-            raw_draft: LLMGeneratedQuestion = await structured_llm.ainvoke(
-                [
-                    SystemMessage(content=_QUIZ_SYSTEM_PROMPT),
-                    HumanMessage(content="\n\n".join(prompt_sections)),
-                ]
-            )
-            normalized_options = raw_draft.options if req.question_type == "single_choice" else None
-            draft = raw_draft.model_copy(
-                update={
-                    "question_type": req.question_type,
-                    "difficulty": target_difficulty,
-                    "options": normalized_options,
-                }
+            try:
+                llm = get_chat_model(temperature=0.3, streaming=False)
+                structured_llm = llm.with_structured_output(
+                    LLMGeneratedQuestion,
+                    method="function_calling",
+                )
+                raw_draft: LLMGeneratedQuestion = await structured_llm.ainvoke(
+                    [
+                        SystemMessage(content=_QUIZ_SYSTEM_PROMPT),
+                        HumanMessage(content="\n\n".join(prompt_sections)),
+                    ]
+                )
+                normalized_options = (
+                    raw_draft.options if req.question_type == "single_choice" else None
+                )
+                draft = raw_draft.model_copy(
+                    update={
+                        "question_type": req.question_type,
+                        "difficulty": target_difficulty,
+                        "options": normalized_options,
+                    }
+                )
+            except Exception as exc:
+                logging.getLogger("cs_mentor.quiz").warning(
+                    "Quiz 云端命题失败，自动降级为本地确定性命题: %s", exc
+                )
+
+        if draft is None:
+            draft = _build_fallback_question(
+                node,
+                question_type=req.question_type,
+                difficulty=target_difficulty,
+                chunks=chunks,
             )
 
         question = await self.quiz_repo.create_question(
@@ -318,9 +328,8 @@ class QuizService:
             if question.plan_item is not None and question.plan_item.plan_id != plan.id:
                 raise ValueError("关联的学习计划与题目所属计划项不一致")
 
-        if not settings.has_llm_key:
-            evaluation = _build_fallback_evaluation(question, req.user_answer)
-        else:
+        evaluation: LLMAnswerEvaluation | None = None
+        if settings.has_llm_key:
             eval_sections = [
                 f"【所属知识点】{question.knowledge_node.name} (难度 {question.difficulty})",
                 f"【题型】{question.question_type}",
@@ -337,17 +346,25 @@ class QuizService:
                     f"【学生作答】\n{req.user_answer}",
                 ]
             )
-            llm = get_chat_model(temperature=0.0, streaming=False)
-            structured_eval = llm.with_structured_output(
-                LLMAnswerEvaluation,
-                method="function_calling",
-            )
-            evaluation = await structured_eval.ainvoke(
-                [
-                    SystemMessage(content=_EVALUATOR_SYSTEM_PROMPT),
-                    HumanMessage(content="\n\n".join(eval_sections)),
-                ]
-            )
+            try:
+                llm = get_chat_model(temperature=0.0, streaming=False)
+                structured_eval = llm.with_structured_output(
+                    LLMAnswerEvaluation,
+                    method="function_calling",
+                )
+                evaluation = await structured_eval.ainvoke(
+                    [
+                        SystemMessage(content=_EVALUATOR_SYSTEM_PROMPT),
+                        HumanMessage(content="\n\n".join(eval_sections)),
+                    ]
+                )
+            except Exception as exc:
+                logging.getLogger("cs_mentor.quiz").warning(
+                    "Quiz 云端判卷失败，自动降级为本地规则判卷: %s", exc
+                )
+
+        if evaluation is None:
+            evaluation = _build_fallback_evaluation(question, req.user_answer)
 
         existing_mastery = await self.quiz_repo.get_mastery(
             user_id=user_id,

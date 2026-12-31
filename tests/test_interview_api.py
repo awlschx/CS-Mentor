@@ -442,5 +442,70 @@ async def test_interview_api_routes_contract_followup_completion_and_early_finis
                 list_resp = await client.get("/api/v1/interviews", headers=headers)
                 assert list_resp.status_code == 200
                 assert len(list_resp.json()) == 2
+
+                # --- 场景 C：模拟面试语音口述转写接口 (/api/v1/interviews/transcribe) ---
+                # 1) 未配置 ASR_API_KEY 时返回 503 清晰提示
+                with (
+                    patch.object(settings, "ASR_API_KEY", ""),
+                    patch.object(settings, "RERANK_API_KEY", ""),
+                ):
+                    no_key_resp = await client.post(
+                        "/api/v1/interviews/transcribe",
+                        headers=headers,
+                        files={
+                            "file": ("voice.webm", b"\x1a\x45\xdf\xa3fake_webm_audio", "audio/webm")
+                        },
+                    )
+                    assert no_key_resp.status_code == 503
+                    assert "ASR_API_KEY" in no_key_resp.json()["detail"]
+
+                # 2) 非音频文件类型（如 application/json）返回 400，空文件返回 400
+                bad_mime_resp = await client.post(
+                    "/api/v1/interviews/transcribe",
+                    headers=headers,
+                    files={"file": ("hack.txt", b"hello", "text/plain")},
+                )
+                assert bad_mime_resp.status_code == 400
+
+                empty_audio_resp = await client.post(
+                    "/api/v1/interviews/transcribe",
+                    headers=headers,
+                    files={"file": ("empty.webm", b"", "audio/webm")},
+                )
+                assert empty_audio_resp.status_code == 400
+
+                # 3) 配置 ASR_API_KEY 后，正常转发至 /audio/transcriptions 并返回识别文本
+                fake_httpx_resp = MagicMock()
+                fake_httpx_resp.raise_for_status.return_value = None
+                fake_httpx_resp.json.return_value = {
+                    "text": "InnoDB 快照读使用 ReadView 和 Undo Log 版本链，当前读使用 Next-Key Lock。"
+                }
+                fake_asr_http_client = AsyncMock()
+                fake_asr_http_client.__aenter__.return_value = fake_asr_http_client
+                fake_asr_http_client.post = AsyncMock(return_value=fake_httpx_resp)
+
+                with (
+                    patch.object(settings, "ASR_API_KEY", "sk-test-asr-key"),
+                    patch(
+                        "app.services.asr_service.httpx.AsyncClient",
+                        return_value=fake_asr_http_client,
+                    ),
+                ):
+                    ok_asr = await client.post(
+                        "/api/v1/interviews/transcribe",
+                        headers=headers,
+                        files={
+                            "file": (
+                                "interview_voice.webm",
+                                b"\x1a\x45\xdf\xa3valid_opus_bytes",
+                                "audio/webm;codecs=opus",
+                            )
+                        },
+                    )
+                    assert ok_asr.status_code == 200
+                    asr_body = ok_asr.json()
+                    assert "Next-Key Lock" in asr_body["text"]
+                    assert asr_body["model"] == settings.ASR_MODEL
+                    assert asr_body["latency_ms"] >= 0.0
     finally:
         app.dependency_overrides.clear()

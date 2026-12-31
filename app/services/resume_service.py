@@ -1,3 +1,4 @@
+import logging
 import re
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -157,15 +158,19 @@ def _parse_resume_offline(resume_text: str) -> ParsedResume:
 
 
 async def parse_resume_text(resume_text: str) -> ParsedResume:
-    """解析简历文本，优先使用大模型结构化抽取，离线时自动降级为规则提取。"""
-    if not settings.has_llm_key:
-        return _parse_resume_offline(resume_text)
-
-    llm = get_chat_model(temperature=0.1, streaming=False)
-    structured_llm = llm.with_structured_output(ParsedResume, method="function_calling")
-    return await structured_llm.ainvoke(
-        [
-            SystemMessage(content=_RESUME_PARSE_SYSTEM_PROMPT),
-            HumanMessage(content=f"【候选人简历原文】\n{resume_text.strip()}"),
-        ]
-    )
+    """解析简历文本，优先使用大模型结构化抽取，离线或云端失败时自动降级为规则提取。"""
+    if settings.has_llm_key:
+        try:
+            llm = get_chat_model(temperature=0.1, streaming=False)
+            structured_llm = llm.with_structured_output(ParsedResume, method="function_calling")
+            return await structured_llm.ainvoke(
+                [
+                    SystemMessage(content=_RESUME_PARSE_SYSTEM_PROMPT),
+                    HumanMessage(content=f"【候选人简历原文】\n{resume_text.strip()}"),
+                ]
+            )
+        except Exception as exc:
+            logging.getLogger("cs_mentor.resume").warning(
+                "简历云端解析失败，自动降级为本地规则提取: %s", exc
+            )
+    return _parse_resume_offline(resume_text)

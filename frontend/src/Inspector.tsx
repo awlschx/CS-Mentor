@@ -43,6 +43,11 @@ function TraceSummary({ payload }: { payload: unknown }) {
     考点进度: d.progress,
     最新节点: d.action,
   }}/>
+  if ('asr_model' in d) return <Metrics rows={{
+    语音模型: d.asr_model,
+    转写字数: d.chars + ' 字',
+    识别耗时: d.latency_ms + ' ms',
+  }}/>
   return null
 }
 

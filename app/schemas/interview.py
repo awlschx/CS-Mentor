@@ -36,6 +36,14 @@ class InterviewAnswerRequest(BaseModel):
     answer: str = Field(min_length=1, max_length=4000)
 
 
+class InterviewTranscriptionRead(BaseModel):
+    """模拟面试录音转写结果。"""
+
+    text: NonBlankText
+    model: str
+    latency_ms: float
+
+
 class InterviewStartRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 

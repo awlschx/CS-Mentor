@@ -1,6 +1,14 @@
+import json
+import logging
+from typing import Any
+
 import redis.asyncio as aioredis
 
 from app.core.config import settings
+
+logger = logging.getLogger("cs_mentor.redis")
+
+KNOWLEDGE_TREE_CACHE_PREFIX = "cs_mentor:knowledge_tree:"
 
 _redis_client: aioredis.Redis | None = None
 
@@ -12,6 +20,8 @@ def get_redis_client() -> aioredis.Redis:
             settings.REDIS_URL,
             encoding="utf-8",
             decode_responses=True,
+            socket_connect_timeout=1.5,
+            socket_timeout=1.5,
         )
     return _redis_client
 
@@ -22,6 +32,44 @@ async def ping_redis() -> bool:
         return bool(await client.ping())
     except Exception:
         return False
+
+
+async def cache_get_json(key: str) -> dict[str, Any] | None:
+    """读取服务端 Redis JSON 缓存；若 Redis 未启动或连接异常，静默返回 None 穿透回查数据库。"""
+    try:
+        raw = await get_redis_client().get(key)
+        return json.loads(raw) if raw else None
+    except Exception as exc:
+        logger.debug("Redis 读取降级跳过 (%s): %s", key, exc)
+        return None
+
+
+async def cache_set_json(
+    key: str,
+    payload: dict[str, Any],
+    *,
+    ttl_seconds: int = 600,
+) -> None:
+    """写入服务端 Redis JSON 缓存并设置过期时间；写入异常不影响主业务响应。"""
+    try:
+        await get_redis_client().set(
+            key,
+            json.dumps(payload, ensure_ascii=False),
+            ex=ttl_seconds,
+        )
+    except Exception as exc:
+        logger.debug("Redis 写入降级跳过 (%s): %s", key, exc)
+
+
+async def cache_delete_prefix(prefix: str) -> int:
+    """使用非阻塞游标 scan_iter 按前缀批量失效缓存键。"""
+    try:
+        client = get_redis_client()
+        keys = [k async for k in client.scan_iter(match=f"{prefix}*")]
+        return int(await client.delete(*keys)) if keys else 0
+    except Exception as exc:
+        logger.debug("Redis 缓存失效跳过 (%s*): %s", prefix, exc)
+        return 0
 
 
 async def close_redis() -> None:

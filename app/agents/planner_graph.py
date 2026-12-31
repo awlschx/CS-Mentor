@@ -1,5 +1,6 @@
 import heapq
 import json
+import logging
 from operator import add
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -230,15 +231,8 @@ async def generate_plan(state: PlannerState) -> dict[str, Any]:
     if not candidate_nodes:
         raise ValueError("PlannerState 缺少候选知识点 candidate_nodes")
 
-    if not settings.has_llm_key:
-        draft = _build_fallback_draft(
-            candidate_nodes,
-            learning_goal=learning_goal,
-            target_weeks=target_weeks,
-            weekly_hours=weekly_hours,
-            feedback=feedback,
-        )
-    else:
+    draft: LLMPlanDraft | None = None
+    if settings.has_llm_key:
         user_sections = [
             f"【学习目标】\n{learning_goal}",
             f"【计划周期】共 {target_weeks} 周，每周可投入 {weekly_hours} 小时",
@@ -252,15 +246,29 @@ async def generate_plan(state: PlannerState) -> dict[str, Any]:
             )
             user_sections.append(f"【学生本次打回修改意见】\n{feedback}")
 
-        llm = get_chat_model(temperature=0.2, streaming=False)
-        structured_llm = llm.with_structured_output(_RawLLMPlanDraft, method="function_calling")
-        raw_draft = await structured_llm.ainvoke(
-            [
-                SystemMessage(content=_PLANNER_SYSTEM_PROMPT),
-                HumanMessage(content="\n\n".join(user_sections)),
-            ]
+        try:
+            llm = get_chat_model(temperature=0.2, streaming=False)
+            structured_llm = llm.with_structured_output(_RawLLMPlanDraft, method="function_calling")
+            raw_draft = await structured_llm.ainvoke(
+                [
+                    SystemMessage(content=_PLANNER_SYSTEM_PROMPT),
+                    HumanMessage(content="\n\n".join(user_sections)),
+                ]
+            )
+            draft = _sanitize_draft(raw_draft, candidate_nodes, target_weeks)
+        except Exception as exc:
+            logging.getLogger("cs_mentor.planner").warning(
+                "Planner 云端模型调用失败，自动降级为 Kahn 拓扑离线排课: %s", exc
+            )
+
+    if draft is None:
+        draft = _build_fallback_draft(
+            candidate_nodes,
+            learning_goal=learning_goal,
+            target_weeks=target_weeks,
+            weekly_hours=weekly_hours,
+            feedback=feedback,
         )
-        draft = _sanitize_draft(raw_draft, candidate_nodes, target_weeks)
 
     return {
         "version": version,

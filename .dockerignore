@@ -1,0 +1,32 @@
+# Git & IDE
+.git
+.gitignore
+.idea
+.vscode
+.jbeval
+
+# Local secrets (运行时通过环境变量或 env_file 注入，严禁打包进镜像层)
+.env
+.env.*
+!.env.example
+
+# Python virtualenvs & caches
+.venv
+venv
+env
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+htmlcov
+
+# Frontend build caches (由第一阶段容器纯净重新构建)
+frontend/node_modules
+frontend/dist
+
+# Logs & OS artifacts
+*.log
+.DS_Store
+Thumbs.db

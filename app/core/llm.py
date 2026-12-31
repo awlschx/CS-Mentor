@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import math
 import re
 from collections.abc import AsyncIterator
@@ -10,14 +11,18 @@ from langchain_openai import ChatOpenAI
 from app.core.config import settings
 from app.core.observability import build_llm_callbacks
 
+logger = logging.getLogger("cs_mentor.llm")
+
 _TOKEN_PATTERN = re.compile(r"[a-zA-Z0-9_+#.-]+|[\u4e00-\u9fff]")
 
 
 def get_chat_model(
     temperature: float | None = None,
     streaming: bool = True,
+    timeout: float = 45.0,
+    max_retries: int = 2,
 ) -> ChatOpenAI:
-    """构建兼容 OpenAI 协议的 ChatModel (支持 DeepSeek / 硅基流动 / 阿里百炼 / OpenAI)."""
+    """构建兼容 OpenAI 协议的 ChatModel（含显式超时、指数退避重试与可观测性回调）."""
     if not settings.has_llm_key:
         raise RuntimeError("未配置 LLM_API_KEY，请在 .env 中填入有效的大模型 API Key。")
     return ChatOpenAI(
@@ -26,6 +31,8 @@ def get_chat_model(
         model=settings.LLM_MODEL,
         temperature=settings.LLM_TEMPERATURE if temperature is None else temperature,
         streaming=streaming,
+        timeout=timeout,
+        max_retries=max_retries,
         callbacks=build_llm_callbacks(),
     )
 
@@ -98,30 +105,33 @@ class EmbeddingService:
         }
         all_embeddings: list[list[float]] = []
 
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            for start in range(0, len(texts), batch_size):
-                batch = [t if t.strip() else " " for t in texts[start : start + batch_size]]
-                payload: dict[str, object] = {
-                    "model": settings.EMBEDDING_MODEL,
-                    "input": batch,
-                }
-                # 阿里百炼 text-embedding-v3 / OpenAI text-embedding-3 支持指定 dimensions
-                if "text-embedding-" in settings.EMBEDDING_MODEL:
-                    payload["dimensions"] = self.dim
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                for start in range(0, len(texts), batch_size):
+                    batch = [t if t.strip() else " " for t in texts[start : start + batch_size]]
+                    payload: dict[str, object] = {
+                        "model": settings.EMBEDDING_MODEL,
+                        "input": batch,
+                    }
+                    # 阿里百炼 text-embedding-v3 / OpenAI text-embedding-3 支持指定 dimensions
+                    if "text-embedding-" in settings.EMBEDDING_MODEL:
+                        payload["dimensions"] = self.dim
 
-                resp = await client.post(url, headers=headers, json=payload)
-                resp.raise_for_status()
-                body = resp.json()
-                items = sorted(body["data"], key=lambda item: item["index"])
-                for item in items:
-                    emb = item["embedding"]
-                    if len(emb) != self.dim:
-                        raise ValueError(
-                            f"Embedding 维度不匹配: 模型返回 {len(emb)} 维，但 EMBEDDING_DIM 配置为 {self.dim}"
-                        )
-                    all_embeddings.append(emb)
-
-        return all_embeddings
+                    resp = await client.post(url, headers=headers, json=payload)
+                    resp.raise_for_status()
+                    body = resp.json()
+                    items = sorted(body["data"], key=lambda item: item["index"])
+                    for item in items:
+                        emb = item["embedding"]
+                        if len(emb) != self.dim:
+                            raise ValueError(
+                                f"Embedding 维度不匹配: 模型返回 {len(emb)} 维，但 EMBEDDING_DIM 配置为 {self.dim}"
+                            )
+                        all_embeddings.append(emb)
+            return all_embeddings
+        except Exception as exc:
+            logger.warning("云端 Embedding 调用失败，已自动降级为本地确定性特征向量: %s", exc)
+            return [build_deterministic_embedding(t, self.dim) for t in texts]
 
     async def embed_query(self, query: str) -> list[float]:
         vectors = await self.embed_texts([query])
@@ -133,18 +143,26 @@ async def stream_chat_or_fallback(
     fallback_context: str,
     question: str,
 ) -> AsyncIterator[str]:
-    """流式调用大模型；当开发环境尚未填入 LLM_API_KEY 时，基于检索证据输出结构化离线预览."""
+    """流式调用大模型；未配置 Key 或云端异常时，平滑降级输出已召回的知识库证据摘要."""
     if settings.has_llm_key:
-        llm = get_chat_model(streaming=True)
-        async for chunk in llm.astream(messages):
-            if chunk.content:
-                yield str(chunk.content)
-        return
+        try:
+            llm = get_chat_model(streaming=True)
+            async for chunk in llm.astream(messages):
+                if chunk.content:
+                    yield str(chunk.content)
+            return
+        except Exception as exc:
+            logger.warning("Tutor 云端流式生成异常，自动降级输出检索证据摘要: %s", exc)
 
+    reason_title = (
+        "云端大模型服务暂时不可用，已自动切换至知识库证据降级模式"
+        if settings.has_llm_key
+        else "离线检索预览模式 — 尚未配置 `LLM_API_KEY`"
+    )
     preview = (
-        f"【离线检索预览模式 — 尚未配置 `LLM_API_KEY`】\n\n"
+        f"【{reason_title}】\n\n"
         f"已成功为你针对问题 **「{question}」** 完成 **Agentic RAG 混合检索与重排**！\n"
-        f"在 `.env` 中配置硅基流动 / DeepSeek / 阿里百炼的 `LLM_API_KEY` 后，此处将由大模型流式生成深度个性化讲解。\n\n"
+        f"在 `.env` 中配置有效的 `LLM_API_KEY` 后，此处将由大模型流式生成深度个性化讲解。\n\n"
         f"---\n### 当前召回的核心知识库证据摘要：\n{fallback_context}"
     )
     # 模拟 SSE 逐段流式推送，便于在 /playground 验证打字机效果

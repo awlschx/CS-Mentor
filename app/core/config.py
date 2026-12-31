@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     RERANK_BASE_URL: str = "https://api.siliconflow.cn/v1"
     RERANK_MODEL: str = "BAAI/bge-reranker-v2-m3"
 
+    # 语音识别 ASR 模型 (模拟面试语音输入转文字，兼容 OpenAI /audio/transcriptions 协议)
+    ASR_API_KEY: str = ""
+    ASR_BASE_URL: str = "https://api.siliconflow.cn/v1"
+    ASR_MODEL: str = "FunAudioLLM/SenseVoiceSmall"
+
     # Agent 可观测性 (Langfuse 可选配置，未配置时使用本地内存环形指标面板)
     LANGFUSE_PUBLIC_KEY: str = ""
     LANGFUSE_SECRET_KEY: str = ""
@@ -98,6 +103,24 @@ class Settings(BaseSettings):
         return ""
 
     @property
+    def effective_asr_api_key(self) -> str:
+        if self.ASR_API_KEY and self.ASR_API_KEY.strip():
+            return self.ASR_API_KEY.strip()
+        target_base = self.ASR_BASE_URL.rstrip("/")
+        for candidate_key, candidate_base in (
+            (self.RERANK_API_KEY, self.RERANK_BASE_URL),
+            (self.EMBEDDING_API_KEY, self.EMBEDDING_BASE_URL),
+            (self.LLM_API_KEY, self.LLM_BASE_URL),
+        ):
+            if (
+                candidate_key
+                and candidate_key.strip()
+                and candidate_base.rstrip("/") == target_base
+            ):
+                return candidate_key.strip()
+        return ""
+
+    @property
     def has_llm_key(self) -> bool:
         return bool(self.LLM_API_KEY and self.LLM_API_KEY.strip())
 
@@ -108,6 +131,10 @@ class Settings(BaseSettings):
     @property
     def has_rerank_key(self) -> bool:
         return bool(self.RERANK_ENABLED and self.effective_rerank_api_key)
+
+    @property
+    def has_asr_key(self) -> bool:
+        return bool(self.effective_asr_api_key)
 
     @property
     def has_langfuse_config(self) -> bool:

@@ -1,4 +1,5 @@
 import json
+import logging
 from typing import Any, Literal, TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -269,43 +270,50 @@ async def _generate_main_question(
     resume_snapshot: dict[str, Any] | None,
 ) -> LLMInterviewQuestion:
     """调用大模型（或无 Key 离线模板）生成当前考点的主问题与采分点。"""
-    if not settings.has_llm_key:
-        name = topic.get("name") or "计算机核心机制"
-        concepts = [c.strip() for c in (topic.get("key_concepts") or []) if c.strip()] or [
-            name,
-            "底层实现原理",
-            "边界与权衡",
+    if settings.has_llm_key:
+        sections = [
+            f"【目标岗位】{target_role}",
+            f"【当前轮次与目标难度】第 {turn_index} / {max_turns} 轮，目标难度 {difficulty}/5",
+            f"【考察知识点】\n{json.dumps(topic, ensure_ascii=False, indent=2)}",
         ]
-        rubric = [f"准确阐明「{c}」在 {name} 中的核心机制" for c in concepts[:3]]
-        if len(rubric) < 2:
-            rubric.append(f"结合工程场景分析 {name} 的性能或异常边界")
-        anchor = _extract_resume_anchor(resume_snapshot, topic)
-        prefix = f"结合你在{anchor}中的实践，" if anchor else f"在{target_role}场景下，"
-        return LLMInterviewQuestion(
-            question=(
-                f"{prefix}请系统讲讲「{name}」的工作原理，并重点说明 "
-                f"{'、'.join(concepts[:3])} 是如何协同解决核心问题的？（难度 {difficulty}/5）"
-            ),
-            scoring_rubric=rubric,
-            resume_anchor=anchor,
-        )
+        if resume_snapshot:
+            sections.append(
+                f"【候选人简历快照】\n{json.dumps(resume_snapshot, ensure_ascii=False, indent=2)}"
+            )
+        try:
+            llm = get_chat_model(temperature=0.4, streaming=False)
+            structured_llm = llm.with_structured_output(
+                LLMInterviewQuestion, method="function_calling"
+            )
+            return await structured_llm.ainvoke(
+                [
+                    SystemMessage(content=_INTERVIEWER_SYSTEM_PROMPT),
+                    HumanMessage(content="\n\n".join(sections)),
+                ]
+            )
+        except Exception as exc:
+            logging.getLogger("cs_mentor.interview").warning(
+                "面试主问题云端生成失败，自动降级为本地确定性命题: %s", exc
+            )
 
-    sections = [
-        f"【目标岗位】{target_role}",
-        f"【当前轮次与目标难度】第 {turn_index} / {max_turns} 轮，目标难度 {difficulty}/5",
-        f"【考察知识点】\n{json.dumps(topic, ensure_ascii=False, indent=2)}",
+    name = topic.get("name") or "计算机核心机制"
+    concepts = [c.strip() for c in (topic.get("key_concepts") or []) if c.strip()] or [
+        name,
+        "底层实现原理",
+        "边界与权衡",
     ]
-    if resume_snapshot:
-        sections.append(
-            f"【候选人简历快照】\n{json.dumps(resume_snapshot, ensure_ascii=False, indent=2)}"
-        )
-    llm = get_chat_model(temperature=0.4, streaming=False)
-    structured_llm = llm.with_structured_output(LLMInterviewQuestion, method="function_calling")
-    return await structured_llm.ainvoke(
-        [
-            SystemMessage(content=_INTERVIEWER_SYSTEM_PROMPT),
-            HumanMessage(content="\n\n".join(sections)),
-        ]
+    rubric = [f"准确阐明「{c}」在 {name} 中的核心机制" for c in concepts[:3]]
+    if len(rubric) < 2:
+        rubric.append(f"结合工程场景分析 {name} 的性能或异常边界")
+    anchor = _extract_resume_anchor(resume_snapshot, topic)
+    prefix = f"结合你在{anchor}中的实践，" if anchor else f"在{target_role}场景下，"
+    return LLMInterviewQuestion(
+        question=(
+            f"{prefix}请系统讲讲「{name}」的工作原理，并重点说明 "
+            f"{'、'.join(concepts[:3])} 是如何协同解决核心问题的？（难度 {difficulty}/5）"
+        ),
+        scoring_rubric=rubric,
+        resume_anchor=anchor,
     )
 
 
@@ -318,36 +326,43 @@ async def _generate_followup_question(
     target_role: str,
 ) -> LLMInterviewQuestion:
     """调用大模型（或无 Key 离线模板）围绕 followup_reason 生成深挖追问题。"""
-    if not settings.has_llm_key:
-        name = topic.get("name") or "当前考点"
-        concepts = [c.strip() for c in (topic.get("key_concepts") or []) if c.strip()]
-        focus = concepts[min(followup_depth, len(concepts) - 1)] if concepts else name
-        clean_reason = followup_reason.rstrip("。")
-        return LLMInterviewQuestion(
-            question=(
-                f"追问一下：刚才你的回答中「{clean_reason}」。"
-                f"如果进一步从「{focus}」的底层细节与边界条件来看，具体会发生什么？"
-            ),
-            scoring_rubric=[
-                f"针对追问疑点补齐：{clean_reason}",
-                f"清晰给出「{focus}」在边界场景下的具体行为或权衡依据",
-            ],
-            resume_anchor=None,
-        )
-
-    sections = [
-        f"【目标岗位】{target_role}",
-        f"【当前考察知识点】\n{json.dumps(topic, ensure_ascii=False, indent=2)}",
-        f"【本考点已进行的对话】\n{json.dumps(same_topic_history, ensure_ascii=False, indent=2)}",
-        f"【本次追问切入点 (第 {followup_depth}/{MAX_FOLLOWUP_DEPTH} 次追问)】\n{followup_reason}",
-    ]
-    llm = get_chat_model(temperature=0.3, streaming=False)
-    structured_llm = llm.with_structured_output(LLMInterviewQuestion, method="function_calling")
-    return await structured_llm.ainvoke(
-        [
-            SystemMessage(content=_FOLLOWUP_SYSTEM_PROMPT),
-            HumanMessage(content="\n\n".join(sections)),
+    if settings.has_llm_key:
+        sections = [
+            f"【目标岗位】{target_role}",
+            f"【当前考察知识点】\n{json.dumps(topic, ensure_ascii=False, indent=2)}",
+            f"【本考点已进行的对话】\n{json.dumps(same_topic_history, ensure_ascii=False, indent=2)}",
+            f"【本次追问切入点 (第 {followup_depth}/{MAX_FOLLOWUP_DEPTH} 次追问)】\n{followup_reason}",
         ]
+        try:
+            llm = get_chat_model(temperature=0.3, streaming=False)
+            structured_llm = llm.with_structured_output(
+                LLMInterviewQuestion, method="function_calling"
+            )
+            return await structured_llm.ainvoke(
+                [
+                    SystemMessage(content=_FOLLOWUP_SYSTEM_PROMPT),
+                    HumanMessage(content="\n\n".join(sections)),
+                ]
+            )
+        except Exception as exc:
+            logging.getLogger("cs_mentor.interview").warning(
+                "面试追问云端生成失败，自动降级为本地确定性追问: %s", exc
+            )
+
+    name = topic.get("name") or "当前考点"
+    concepts = [c.strip() for c in (topic.get("key_concepts") or []) if c.strip()]
+    focus = concepts[min(followup_depth, len(concepts) - 1)] if concepts else name
+    clean_reason = followup_reason.rstrip("。")
+    return LLMInterviewQuestion(
+        question=(
+            f"追问一下：刚才你的回答中「{clean_reason}」。"
+            f"如果进一步从「{focus}」的底层细节与边界条件来看，具体会发生什么？"
+        ),
+        scoring_rubric=[
+            f"针对追问疑点补齐：{clean_reason}",
+            f"清晰给出「{focus}」在边界场景下的具体行为或权衡依据",
+        ],
+        resume_anchor=None,
     )
 
 
@@ -504,71 +519,75 @@ async def _evaluate_turn_answer(
     target_role: str,
 ) -> LLMInterviewEvaluation:
     """调用大模型（或无 Key 规则核对）评估当次回答并给出是否追问的疑点。"""
-    if not settings.has_llm_key:
-        answer = (turn.get("answer") or "").strip()
-        lower_ans = answer.lower()
-        answer_tokens = set(extract_index_tokens(answer))
-        concepts = list(topic.get("key_concepts") or [])
-        rubric = list(turn.get("scoring_rubric") or [])
-
-        matched: list[str] = []
-        missing: list[str] = []
-        for idx, point in enumerate(rubric):
-            hint = concepts[idx] if idx < len(concepts) else ""
-            if _point_matches_answer(
-                point,
-                concept_hint=hint,
-                lower_answer=lower_ans,
-                answer_tokens=answer_tokens,
-            ):
-                matched.append(point)
-            else:
-                missing.append(point)
-
-        ratio = len(matched) / max(1, len(rubric))
-        depth_bonus = 15.0 if len(answer) >= 45 else (5.0 if len(answer) >= 20 else 0.0)
-        score = round(min(100.0, ratio * 85.0 + depth_bonus), 1)
-        if (
-            any(phrase in lower_ans for phrase in ("不知道", "不清楚", "不会", "忘了"))
-            and not matched
-        ):
-            score = min(score, 20.0)
-
-        if not missing and score >= 80.0:
-            feedback = "回答结构清晰，准确覆盖了本题的核心机制与采分要点。"
-            followup_reason = None
-        elif missing:
-            feedback = (
-                f"已覆盖 {len(matched)}/{len(rubric)} 个采分点，但对「{missing[0]}」展开不够具体。"
-            )
-            followup_reason = f"尚未展开说明：{missing[0]}"
-        else:
-            feedback = "提到了关键术语，但底层执行流程与边界推导偏简略。"
-            followup_reason = "核心术语有了，但缺少底层流程与边界条件的完整推导。"
-
-        return LLMInterviewEvaluation(
-            score=score,
-            matched_points=matched,
-            missing_points=missing,
-            misconceptions=[],
-            feedback=feedback,
-            followup_reason=followup_reason,
-        )
-
-    sections = [
-        f"【目标岗位】{target_role}",
-        f"【考察知识点】\n{json.dumps(topic, ensure_ascii=False, indent=2)}",
-        f"【面试题目】\n{turn['question']}",
-        f"【本题采分点 scoring_rubric】\n{json.dumps(turn['scoring_rubric'], ensure_ascii=False)}",
-        f"【候选人回答】\n{turn['answer']}",
-    ]
-    llm = get_chat_model(temperature=0.1, streaming=False)
-    structured_llm = llm.with_structured_output(LLMInterviewEvaluation, method="function_calling")
-    return await structured_llm.ainvoke(
-        [
-            SystemMessage(content=_EVALUATOR_SYSTEM_PROMPT),
-            HumanMessage(content="\n\n".join(sections)),
+    if settings.has_llm_key:
+        sections = [
+            f"【目标岗位】{target_role}",
+            f"【考察知识点】\n{json.dumps(topic, ensure_ascii=False, indent=2)}",
+            f"【面试题目】\n{turn['question']}",
+            f"【本题采分点 scoring_rubric】\n{json.dumps(turn['scoring_rubric'], ensure_ascii=False)}",
+            f"【候选人回答】\n{turn['answer']}",
         ]
+        try:
+            llm = get_chat_model(temperature=0.1, streaming=False)
+            structured_llm = llm.with_structured_output(
+                LLMInterviewEvaluation, method="function_calling"
+            )
+            return await structured_llm.ainvoke(
+                [
+                    SystemMessage(content=_EVALUATOR_SYSTEM_PROMPT),
+                    HumanMessage(content="\n\n".join(sections)),
+                ]
+            )
+        except Exception as exc:
+            logging.getLogger("cs_mentor.interview").warning(
+                "面试隐式评分云端调用失败，自动降级为本地规则核对: %s", exc
+            )
+
+    answer = (turn.get("answer") or "").strip()
+    lower_ans = answer.lower()
+    answer_tokens = set(extract_index_tokens(answer))
+    concepts = list(topic.get("key_concepts") or [])
+    rubric = list(turn.get("scoring_rubric") or [])
+
+    matched: list[str] = []
+    missing: list[str] = []
+    for idx, point in enumerate(rubric):
+        hint = concepts[idx] if idx < len(concepts) else ""
+        if _point_matches_answer(
+            point,
+            concept_hint=hint,
+            lower_answer=lower_ans,
+            answer_tokens=answer_tokens,
+        ):
+            matched.append(point)
+        else:
+            missing.append(point)
+
+    ratio = len(matched) / max(1, len(rubric))
+    depth_bonus = 15.0 if len(answer) >= 45 else (5.0 if len(answer) >= 20 else 0.0)
+    score = round(min(100.0, ratio * 85.0 + depth_bonus), 1)
+    if any(phrase in lower_ans for phrase in ("不知道", "不清楚", "不会", "忘了")) and not matched:
+        score = min(score, 20.0)
+
+    if not missing and score >= 80.0:
+        feedback = "回答结构清晰，准确覆盖了本题的核心机制与采分要点。"
+        followup_reason = None
+    elif missing:
+        feedback = (
+            f"已覆盖 {len(matched)}/{len(rubric)} 个采分点，但对「{missing[0]}」展开不够具体。"
+        )
+        followup_reason = f"尚未展开说明：{missing[0]}"
+    else:
+        feedback = "提到了关键术语，但底层执行流程与边界推导偏简略。"
+        followup_reason = "核心术语有了，但缺少底层流程与边界条件的完整推导。"
+
+    return LLMInterviewEvaluation(
+        score=score,
+        matched_points=matched,
+        missing_points=missing,
+        misconceptions=[],
+        feedback=feedback,
+        followup_reason=followup_reason,
     )
 
 
@@ -588,98 +607,106 @@ async def _synthesize_interview_report(
             review_tasks=[],
         )
 
-    if not settings.has_llm_key:
-        all_scores = [float(t["evaluation"]["score"]) for t in answered_turns if t["evaluation"]]
-        overall = round(sum(all_scores) / len(all_scores), 1)
-        main_scores = [
-            float(t["evaluation"]["score"])
-            for t in answered_turns
-            if not t["is_followup"] and t["evaluation"]
+    if settings.has_llm_key:
+        sections = [
+            f"【目标岗位】{target_role}",
+            f"【有效作答次数】{len(answered_turns)}（总设定考点轮数：{max_turns}）",
+            f"【可选知识点编码清单】\n{json.dumps(sorted(valid_codes), ensure_ascii=False)}",
+            f"【逐次问答与内部评估记录】\n{json.dumps(answered_turns, ensure_ascii=False, indent=2)}",
         ]
-        followup_scores = [
-            float(t["evaluation"]["score"])
-            for t in answered_turns
-            if t["is_followup"] and t["evaluation"]
-        ]
-        matched_cnt = sum(
-            len(t["evaluation"].get("matched_points") or [])
-            for t in answered_turns
-            if t["evaluation"]
-        )
-        rubric_cnt = sum(len(t.get("scoring_rubric") or []) for t in answered_turns)
-        coverage = round((matched_cnt / max(1, rubric_cnt)) * 100.0, 1)
-
-        dimensions = [
-            InterviewDimensionScore(
-                name="核心概念准确性",
-                score=round(sum(main_scores) / len(main_scores), 1) if main_scores else overall,
-            ),
-            InterviewDimensionScore(
-                name="追问抗压与原理深度",
-                score=round(sum(followup_scores) / len(followup_scores), 1)
-                if followup_scores
-                else overall,
-            ),
-            InterviewDimensionScore(name="采分点覆盖率", score=coverage),
-        ]
-
-        review_tasks: list[InterviewReviewTask] = []
-        seen_keys: set[str] = set()
-        for t in answered_turns:
-            ev = t["evaluation"] or {}
-            missing = list(ev.get("missing_points") or [])
-            if not missing and float(ev.get("score", 100.0)) >= 80.0:
-                continue
-            raw_code = t.get("node_code")
-            safe_code = raw_code if (raw_code and raw_code in valid_codes) else None
-            dedup_key = safe_code or (t.get("node_name") or f"turn-{t['turn_index']}")
-            if dedup_key in seen_keys:
-                continue
-            seen_keys.add(dedup_key)
-            topic_title = t.get("node_name") or f"第 {t['turn_index']} 轮考点"
-            detail = "；".join(missing[:2]) if missing else "结合具体工程场景补齐底层机制推导"
-            review_tasks.append(
-                InterviewReviewTask(
-                    title=f"复盘「{topic_title}」核心漏洞",
-                    suggestion=f"重点补齐：{detail}",
-                    node_code=safe_code,
+        try:
+            llm = get_chat_model(temperature=0.2, streaming=False)
+            structured_llm = llm.with_structured_output(
+                LLMInterviewReport, method="function_calling"
+            )
+            raw_report = await structured_llm.ainvoke(
+                [
+                    SystemMessage(content=_REPORT_SYSTEM_PROMPT),
+                    HumanMessage(content="\n\n".join(sections)),
+                ]
+            )
+            clean_tasks = [
+                task.model_copy(
+                    update={"node_code": task.node_code if task.node_code in valid_codes else None}
                 )
+                for task in raw_report.review_tasks
+            ]
+            overall = raw_report.overall_score
+            if overall is None and raw_report.dimension_scores:
+                overall = round(
+                    sum(d.score for d in raw_report.dimension_scores)
+                    / len(raw_report.dimension_scores),
+                    1,
+                )
+            return raw_report.model_copy(
+                update={"overall_score": overall, "review_tasks": clean_tasks}
+            )
+        except Exception as exc:
+            logging.getLogger("cs_mentor.interview").warning(
+                "结场报告云端生成失败，自动降级为本地统计汇总: %s", exc
             )
 
-        return LLMInterviewReport(
-            summary=f"面向「{target_role}」共完成 {len(answered_turns)} 次有效问答，综合得分 {overall} 分。",
-            overall_score=overall,
-            dimension_scores=dimensions,
-            review_tasks=review_tasks,
+    all_scores = [float(t["evaluation"]["score"]) for t in answered_turns if t["evaluation"]]
+    overall = round(sum(all_scores) / len(all_scores), 1)
+    main_scores = [
+        float(t["evaluation"]["score"])
+        for t in answered_turns
+        if not t["is_followup"] and t["evaluation"]
+    ]
+    followup_scores = [
+        float(t["evaluation"]["score"])
+        for t in answered_turns
+        if t["is_followup"] and t["evaluation"]
+    ]
+    matched_cnt = sum(
+        len(t["evaluation"].get("matched_points") or []) for t in answered_turns if t["evaluation"]
+    )
+    rubric_cnt = sum(len(t.get("scoring_rubric") or []) for t in answered_turns)
+    coverage = round((matched_cnt / max(1, rubric_cnt)) * 100.0, 1)
+
+    dimensions = [
+        InterviewDimensionScore(
+            name="核心概念准确性",
+            score=round(sum(main_scores) / len(main_scores), 1) if main_scores else overall,
+        ),
+        InterviewDimensionScore(
+            name="追问抗压与原理深度",
+            score=round(sum(followup_scores) / len(followup_scores), 1)
+            if followup_scores
+            else overall,
+        ),
+        InterviewDimensionScore(name="采分点覆盖率", score=coverage),
+    ]
+
+    review_tasks: list[InterviewReviewTask] = []
+    seen_keys: set[str] = set()
+    for t in answered_turns:
+        ev = t["evaluation"] or {}
+        missing = list(ev.get("missing_points") or [])
+        if not missing and float(ev.get("score", 100.0)) >= 80.0:
+            continue
+        raw_code = t.get("node_code")
+        safe_code = raw_code if (raw_code and raw_code in valid_codes) else None
+        dedup_key = safe_code or (t.get("node_name") or f"turn-{t['turn_index']}")
+        if dedup_key in seen_keys:
+            continue
+        seen_keys.add(dedup_key)
+        topic_title = t.get("node_name") or f"第 {t['turn_index']} 轮考点"
+        detail = "；".join(missing[:2]) if missing else "结合具体工程场景补齐底层机制推导"
+        review_tasks.append(
+            InterviewReviewTask(
+                title=f"复盘「{topic_title}」核心漏洞",
+                suggestion=f"重点补齐：{detail}",
+                node_code=safe_code,
+            )
         )
 
-    sections = [
-        f"【目标岗位】{target_role}",
-        f"【有效作答次数】{len(answered_turns)}（总设定考点轮数：{max_turns}）",
-        f"【可选知识点编码清单】\n{json.dumps(sorted(valid_codes), ensure_ascii=False)}",
-        f"【逐次问答与内部评估记录】\n{json.dumps(answered_turns, ensure_ascii=False, indent=2)}",
-    ]
-    llm = get_chat_model(temperature=0.2, streaming=False)
-    structured_llm = llm.with_structured_output(LLMInterviewReport, method="function_calling")
-    raw_report = await structured_llm.ainvoke(
-        [
-            SystemMessage(content=_REPORT_SYSTEM_PROMPT),
-            HumanMessage(content="\n\n".join(sections)),
-        ]
+    return LLMInterviewReport(
+        summary=f"面向「{target_role}」共完成 {len(answered_turns)} 次有效问答，综合得分 {overall} 分。",
+        overall_score=overall,
+        dimension_scores=dimensions,
+        review_tasks=review_tasks,
     )
-    clean_tasks = [
-        task.model_copy(
-            update={"node_code": task.node_code if task.node_code in valid_codes else None}
-        )
-        for task in raw_report.review_tasks
-    ]
-    overall = raw_report.overall_score
-    if overall is None and raw_report.dimension_scores:
-        overall = round(
-            sum(d.score for d in raw_report.dimension_scores) / len(raw_report.dimension_scores),
-            1,
-        )
-    return raw_report.model_copy(update={"overall_score": overall, "review_tasks": clean_tasks})
 
 
 async def evaluate_answer(state: InterviewState) -> dict[str, Any]:
