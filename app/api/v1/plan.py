@@ -6,6 +6,7 @@ from langgraph.types import Command
 
 from app.agents.planner_graph import CandidateNodeInfo, PlannerState, get_planner_graph
 from app.api.deps import CurrentUser, DbSession
+from app.core.rate_limit import RateLimit, SessionBusyError, acquire_session_lock
 from app.repositories.knowledge_repo import KnowledgeRepository
 from app.repositories.plan_repo import PlanRepository
 from app.repositories.user_repo import UserRepository
@@ -20,6 +21,7 @@ _DEFAULT_LEARNING_GOAL = "系统掌握计算机核心高频考点与 Agent 工�
     "/generate",
     response_model=PlanRead,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[RateLimit("planner_ai")],
     summary="生成初版个性化学习计划草稿（触发 LangGraph interrupt 等待人工审核）",
 )
 async def generate_learning_plan(
@@ -126,9 +128,31 @@ async def get_current_learning_plan(
 @router.post(
     "/{plan_id}/review",
     response_model=PlanRead,
+    dependencies=[RateLimit("planner_ai")],
     summary="人工审核学习计划草稿（HITL：确认生效或附修改意见打回重排）",
 )
 async def review_learning_plan(
+    plan_id: uuid.UUID,
+    payload: PlanReviewRequest,
+    current_user: CurrentUser,
+    session: DbSession,
+) -> PlanRead:
+    try:
+        async with acquire_session_lock(f"plan:{plan_id}"):
+            return await _review_learning_plan_locked(
+                plan_id=plan_id,
+                payload=payload,
+                current_user=current_user,
+                session=session,
+            )
+    except SessionBusyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+
+async def _review_learning_plan_locked(
     plan_id: uuid.UUID,
     payload: PlanReviewRequest,
     current_user: CurrentUser,

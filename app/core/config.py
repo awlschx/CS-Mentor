@@ -34,6 +34,8 @@ class Settings(BaseSettings):
 
     # Redis
     REDIS_URL: str = "redis://127.0.0.1:6379/0"
+    RATE_LIMIT_ENABLED: bool = True
+    AI_RATE_LIMIT_PER_MINUTE: int = 20
 
     # Chat LLM (OpenAI 兼容接口: DeepSeek / 硅基流动 / 阿里百炼 / OpenAI)
     LLM_API_KEY: str = ""

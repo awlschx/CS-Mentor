@@ -46,7 +46,13 @@ function TraceSummary({ payload }: { payload: unknown }) {
   if ('asr_model' in d) return <Metrics rows={{
     语音模型: d.asr_model,
     转写字数: d.chars + ' 字',
+    术语纠错: d.post_corrected ? '已按面试题上下文纠错' : null,
     识别耗时: d.latency_ms + ' ms',
+  }}/>
+  if ('match_score' in d && 'gaps' in d) return <Metrics rows={{
+    目标岗位: d.target_role,
+    综合匹配度: d.match_score + ' 分',
+    待补缺口: d.gaps + ' 项',
   }}/>
   return null
 }

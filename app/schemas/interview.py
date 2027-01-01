@@ -40,6 +40,14 @@ class InterviewTranscriptionRead(BaseModel):
     """模拟面试录音转写结果。"""
 
     text: NonBlankText
+    raw_text: str | None = Field(
+        default=None,
+        description="语音模型原始转写文本（仅在触发技术术语后处理纠错时返回对照）",
+    )
+    post_corrected: bool = Field(
+        default=False,
+        description="是否经过上下文技术术语纠错且通过防作弊长度护栏",
+    )
     model: str
     latency_ms: float
 

@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, CircleAlert, CircleCheck, ClipboardCheck, Cpu, Database,
-  FileText, History, Laptop, LoaderCircle, MessagesSquare, Mic, Pause, Plus, RotateCcw, Send, Sparkles, Square, Waypoints,
+  FileText, History, Laptop, LoaderCircle, MessagesSquare, Mic, Pause, Plus, RotateCcw, Send, Sparkles, Square, Target, Upload, Waypoints,
 } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { api, saveTrace, useSession } from '../lib'
+import { api, apiResponse, saveTrace, subjects, useSession } from '../lib'
 import { errorText, StudyFeedback } from './StudyFeedback'
 import { evaluateRound, interviewOutline, roundFor, trackFor, tracks, type Interview as Session } from './interviewBank'
 import './account-interview.css'
@@ -72,8 +72,103 @@ interface ProfileWithResume {
 
 interface TranscriptionResponse {
   text: string
+  raw_text?: string | null
+  post_corrected?: boolean
   model: string
   latency_ms: number
+}
+
+interface SkillGapItem {
+  node_code: string | null
+  node_name: string
+  subject: string | null
+  current_mastery: number
+  priority: 'high' | 'medium'
+  suggestion: string
+}
+
+interface SkillGapReport {
+  target_role: string
+  match_score: number
+  summary: string
+  matched_strengths: string[]
+  skill_gaps: SkillGapItem[]
+  resume_probe_angles: string[]
+}
+
+interface StreamStageEvent {
+  node: string
+  label: string
+  turn_index?: number
+  is_followup?: boolean
+}
+
+async function streamInterviewAnswer(
+  sessionId: string,
+  answer: string,
+  observer: {
+    onStage: (stage: StreamStageEvent) => void
+    onToken: (chunk: string) => void
+  },
+): Promise<{ session: PublicSession; nodes: string[] }> {
+  const response = await apiResponse(`/interviews/${sessionId}/answer/stream`, {
+    method: 'POST',
+    headers: { Accept: 'text/event-stream' },
+    body: JSON.stringify({ answer }),
+  })
+  if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
+    throw new Error('服务未返回面试流式事件，请检查后端连接。')
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let finalSession: PublicSession | null = null
+  const nodes: string[] = []
+
+  function processFrame(frame: string) {
+    const lines = frame.split(/\r?\n/)
+    const event = lines.find(l => l.startsWith('event:'))?.slice(6).trim()
+    const data = lines
+      .filter(l => l.startsWith('data:'))
+      .map(l => l.slice(5).trimStart())
+      .join('\n')
+    if (!event || !data) return
+    const payload = JSON.parse(data)
+    if (event === 'stage' && payload?.node) {
+      nodes.push(String(payload.node))
+      observer.onStage(payload as StreamStageEvent)
+    } else if (event === 'token' && typeof payload?.content === 'string') {
+      observer.onToken(payload.content)
+    } else if (event === 'done' && payload?.session) {
+      finalSession = payload.session as PublicSession
+    } else if (event === 'error') {
+      throw new Error(payload?.detail || '模拟面试流式推进失败。')
+    }
+  }
+
+  try {
+    while (!finalSession) {
+      const { value, done } = await reader.read()
+      buffer += decoder.decode(value, { stream: !done })
+      let boundary: RegExpExecArray | null
+      while ((boundary = /\r?\n\r?\n/.exec(buffer)) !== null) {
+        processFrame(buffer.slice(0, boundary.index))
+        buffer = buffer.slice(boundary.index + boundary[0].length)
+      }
+      if (done) {
+        if (buffer.trim()) processFrame(buffer)
+        break
+      }
+    }
+    if (!finalSession) {
+      throw new Error('面试事件流意外中断，请刷新页面恢复断点。')
+    }
+    return { session: finalSession, nodes }
+  } finally {
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
 }
 
 function pickAudioMime(): { mime: string; ext: string } {
@@ -92,9 +187,11 @@ function pickAudioMime(): { mime: string; ext: string } {
 
 function VoiceAnswerControl({
   disabled,
+  questionHint,
   onTranscribed,
 }: {
   disabled: boolean
+  questionHint?: string
   onTranscribed: (text: string) => void
 }) {
   const supported =
@@ -133,10 +230,30 @@ function VoiceAnswerControl({
     chunksRef.current = []
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      let stream: MediaStream
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+            sampleRate: 16000,
+          },
+        })
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      }
       streamRef.current = stream
       const { mime, ext } = pickAudioMime()
-      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
+      let recorder: MediaRecorder
+      try {
+        recorder = mime
+          ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 128_000 })
+          : new MediaRecorder(stream, { audioBitsPerSecond: 128_000 })
+      } catch {
+        recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
+      }
       recorderRef.current = recorder
 
       recorder.ondataavailable = event => {
@@ -165,6 +282,9 @@ function VoiceAnswerControl({
         try {
           const form = new FormData()
           form.append('file', blob, `interview_voice.${ext}`)
+          if (questionHint?.trim()) {
+            form.append('question_hint', questionHint.trim().slice(0, 1000))
+          }
           const res = await api<TranscriptionResponse>('/interviews/transcribe', {
             method: 'POST',
             body: form,
@@ -173,6 +293,7 @@ function VoiceAnswerControl({
             asr_model: res.model,
             latency_ms: res.latency_ms,
             chars: res.text.length,
+            post_corrected: Boolean(res.post_corrected),
           })
           onTranscribed(res.text)
         } catch (err) {
@@ -280,11 +401,18 @@ function readReviewedSet(key: string): string[] {
   }
 }
 
+const sampleJobDescription = `岗位名称：AI Agent 应用开发工程师
+岗位职责与要求：
+1. 熟练掌握 Python、FastAPI 异步后端开发，具备 Redis 分布式锁、接口限流与 Docker 容器化工程经验；
+2. 深入理解 RAG 混合检索（pgvector 向量检索、全文检索、RRF 重排与无证据拒答）及 LangGraph 有状态多轮编排、Checkpoint 断点恢复；
+3. 扎实掌握 PostgreSQL / InnoDB 事务隔离级别、MVCC 与锁机制，熟悉 Linux I/O 多路复用与 TCP 连接状态机。`
+
 /* ---------- Live Mode (Authenticated -> FastAPI + LangGraph) ---------- */
 function ResumeParserPanel({ parsed }: { parsed: ParsedResume | null }) {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(!parsed)
   const [text, setText] = useState('')
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const parseMutation = useMutation({
     mutationFn: (resumeText: string) =>
@@ -300,14 +428,54 @@ function ResumeParserPanel({ parsed }: { parsed: ParsedResume | null }) {
     },
   })
 
+  const fileMutation = useMutation({
+    mutationFn: (file: File) => {
+      const form = new FormData()
+      form.append('file', file)
+      return api<ProfileWithResume>('/profile/resume/file', {
+        method: 'POST',
+        body: form,
+      })
+    },
+    onSuccess: (updated, file) => {
+      saveTrace('简历文件上传解析', {
+        filename: file.name,
+        tech_stack: updated.resume_parsed_json?.tech_stack?.length ?? 0,
+        projects: updated.resume_parsed_json?.projects?.length ?? 0,
+      })
+      queryClient.invalidateQueries({ queryKey: ['profile'] })
+      setOpen(false)
+      setText('')
+    },
+  })
+
+  const isBusy = parseMutation.isPending || fileMutation.isPending
+  const activeError = fileMutation.error || parseMutation.error
+
+  function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || isBusy) return
+    parseMutation.reset()
+    fileMutation.mutate(file)
+  }
+
   function submit(e: FormEvent) {
     e.preventDefault()
-    if (text.trim().length >= 10 && !parseMutation.isPending) {
+    if (text.trim().length >= 10 && !isBusy) {
+      fileMutation.reset()
       parseMutation.mutate(text.trim())
     }
   }
 
   return <section className="panel iv-resume">
+    <input
+      ref={fileInputRef}
+      type="file"
+      hidden
+      accept=".pdf,.md,.markdown,.txt,application/pdf,text/markdown,text/plain"
+      onChange={handleFileSelect}
+    />
     <div className="iv-resume-head">
       <h2><FileText size={18} />面试简历快照源</h2>
       <div className="iv-resume-meta">
@@ -316,11 +484,23 @@ function ResumeParserPanel({ parsed }: { parsed: ParsedResume | null }) {
             ? `已解析 ${parsed.tech_stack?.length || 0} 项技术栈 · ${parsed.projects?.length || 0} 段项目经历（开场自动拍快照）`
             : '尚未上传简历（上传后主问题将优先结合你的真实项目经历发问）'}
         </span>
-        <button type="button" className="iv-action" onClick={() => setOpen(!open)}>
-          {open ? '收起编辑' : parsed ? '更新简历' : '粘贴简历'}
+        <button
+          type="button"
+          className="iv-action"
+          disabled={isBusy}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <Upload size={14} />{fileMutation.isPending ? '正在提取文件…' : '上传 PDF / MD'}
+        </button>
+        <button type="button" className="iv-action" disabled={isBusy} onClick={() => setOpen(!open)}>
+          {open ? '收起编辑' : parsed ? '文本更新' : '粘贴文本'}
         </button>
       </div>
     </div>
+
+    {!open && Boolean(fileMutation.error) && (
+      <p role="alert" className="iv-error">{errorText(fileMutation.error)}</p>
+    )}
 
     {parsed && !open && <>
       {parsed.tech_stack?.length > 0 && (
@@ -346,19 +526,221 @@ function ResumeParserPanel({ parsed }: { parsed: ParsedResume | null }) {
           rows={5}
           maxLength={15000}
           value={text}
+          disabled={isBusy}
           onChange={e => setText(e.target.value)}
-          placeholder="粘贴你的简历纯文本或 Markdown（包含技术栈与项目经历，至少 10 个字）…"
+          placeholder="粘贴你的简历纯文本或 Markdown，或点击右上角直接上传文字版 PDF / .md / .txt 文件（≤5MB）…"
         />
-        {parseMutation.error && <p role="alert" className="iv-error">{errorText(parseMutation.error)}</p>}
+        {Boolean(activeError) && <p role="alert" className="iv-error">{errorText(activeError)}</p>}
         <div className="iv-resume-bar">
-          <button type="button" className="iv-action" onClick={() => setText(sampleResumeText)}>
-            填入示例简历体验
-          </button>
-          <button type="submit" className="btn primary" disabled={text.trim().length < 10 || parseMutation.isPending}>
-            <Sparkles size={15} />{parseMutation.isPending ? '正在解析简历…' : '解析并存入画像'}
+          <div className="iv-resume-bar-left">
+            <button type="button" className="iv-action" disabled={isBusy} onClick={() => setText(sampleResumeText)}>
+              填入示例简历体验
+            </button>
+            <button type="button" className="iv-action" disabled={isBusy} onClick={() => fileInputRef.current?.click()}>
+              <Upload size={14} />选择本地 PDF / MD 文件
+            </button>
+          </div>
+          <button type="submit" className="btn primary" disabled={text.trim().length < 10 || isBusy}>
+            <Sparkles size={15} />{isBusy ? '正在解析简历…' : '解析并存入画像'}
           </button>
         </div>
       </form>
+    )}
+  </section>
+}
+
+function SkillGapPanel({
+  defaultRole,
+  busyInterview,
+  onTargetedStart,
+}: {
+  defaultRole: string
+  busyInterview: boolean
+  onTargetedStart: (targetRole: string, focusSubjects: string[]) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [jdText, setJdText] = useState('')
+  const [roleText, setRoleText] = useState(defaultRole)
+
+  useEffect(() => {
+    setRoleText(defaultRole)
+  }, [defaultRole])
+
+  const gapMutation = useMutation({
+    mutationFn: (vars: { job_description: string; target_role: string }) =>
+      api<SkillGapReport>('/profile/skill-gap', {
+        method: 'POST',
+        body: JSON.stringify(vars),
+      }),
+    onSuccess: report => {
+      saveTrace('岗位 JD 差距诊断', {
+        target_role: report.target_role,
+        match_score: report.match_score,
+        gaps: report.skill_gaps.length,
+      })
+    },
+  })
+
+  function submitGap(e: FormEvent) {
+    e.preventDefault()
+    if (jdText.trim().length < 15 || gapMutation.isPending) return
+    gapMutation.mutate({
+      job_description: jdText.trim(),
+      target_role: roleText.trim() || defaultRole,
+    })
+  }
+
+  const report = gapMutation.data
+  const gapSubjects = report
+    ? Array.from(
+        new Set(
+          report.skill_gaps
+            .map(g => g.subject)
+            .filter((s): s is string => Boolean(s)),
+        ),
+      )
+    : []
+
+  return <section className="panel iv-gap">
+    <div className="iv-resume-head">
+      <h2><Target size={18} />目标岗位 JD 技能差距诊断</h2>
+      <div className="iv-resume-meta">
+        <span>交叉比对岗位 JD、已解析简历与历史掌握度账本，精准识别薄弱考点与深挖方向</span>
+        <button type="button" className="iv-action" onClick={() => setOpen(!open)}>
+          {open ? '收起诊断' : report ? '查看 / 重新诊断' : '粘贴岗位 JD 诊断'}
+        </button>
+      </div>
+    </div>
+
+    {open && (
+      <form className="iv-resume-form" onSubmit={submitGap}>
+        <div className="iv-gap-role-row">
+          <label htmlFor="iv-gap-role">目标岗位名称</label>
+          <input
+            id="iv-gap-role"
+            type="text"
+            maxLength={100}
+            value={roleText}
+            onChange={e => setRoleText(e.target.value)}
+            placeholder="例如：AI Agent 应用开发工程师"
+          />
+        </div>
+        <textarea
+          rows={5}
+          maxLength={10000}
+          value={jdText}
+          disabled={gapMutation.isPending}
+          onChange={e => setJdText(e.target.value)}
+          placeholder="粘贴招聘软件上的目标岗位 JD（岗位职责 + 任职要求，至少 15 个字）…"
+        />
+        {Boolean(gapMutation.error) && <p role="alert" className="iv-error">{errorText(gapMutation.error)}</p>}
+        <div className="iv-resume-bar">
+          <button
+            type="button"
+            className="iv-action"
+            disabled={gapMutation.isPending}
+            onClick={() => {
+              setRoleText('AI Agent 应用开发工程师')
+              setJdText(sampleJobDescription)
+            }}
+          >
+            填入示例 Agent 岗位 JD
+          </button>
+          <button type="submit" className="btn primary" disabled={jdText.trim().length < 15 || gapMutation.isPending}>
+            <Target size={15} />{gapMutation.isPending ? '正在对比简历与掌握度…' : '生成技能差距矩阵'}
+          </button>
+        </div>
+      </form>
+    )}
+
+    {report && (
+      <div className="iv-gap-report">
+        <div className="iv-gap-summary">
+          <div className="iv-gap-score">
+            <strong>{Math.round(report.match_score)}</strong>
+            <small>匹配度</small>
+          </div>
+          <div>
+            <strong>{report.target_role} · 能力差距评估</strong>
+            <p>{report.summary}</p>
+          </div>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={busyInterview}
+            onClick={() =>
+              onTargetedStart(
+                report.target_role,
+                gapSubjects.length > 0 ? gapSubjects : ['llm_agent', 'database'],
+              )
+            }
+          >
+            针对缺口开启模拟面试<ArrowRight size={15} />
+          </button>
+        </div>
+
+        <div className="iv-gap-cols">
+          <div className="iv-gap-box">
+            <h3>已具备岗位匹配优势</h3>
+            {report.matched_strengths.length > 0 ? (
+              <ul>
+                {report.matched_strengths.map(item => (
+                  <li key={item}><Check size={14} />{item}</li>
+                ))}
+              </ul>
+            ) : (
+              <p>建议先在上方上传简历并完成若干知识点练习以积累优势画像。</p>
+            )}
+          </div>
+          <div className="iv-gap-box">
+            <h3>预测面试官简历深挖切入点</h3>
+            <ul>
+              {report.resume_probe_angles.map(angle => (
+                <li key={angle} className="probe"><Sparkles size={14} />{angle}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+
+        {report.skill_gaps.length > 0 && (
+          <div className="iv-gap-list">
+            <h3>待优先补齐的能力缺口（{report.skill_gaps.length} 项）</h3>
+            <ul>
+              {report.skill_gaps.map(gap => (
+                <li key={`${gap.node_code || 'ext'}-${gap.node_name}`}>
+                  <div>
+                    <div className="iv-gap-item-head">
+                      <span className={`iv-gap-prio ${gap.priority}`}>
+                        {gap.priority === 'high' ? '高优必补' : '建议强化'}
+                      </span>
+                      <strong>{gap.node_name}</strong>
+                      <span className="iv-tag">
+                        {gap.subject ? subjects[gap.subject] || gap.subject : '工程扩展栈'}
+                      </span>
+                      <small>当前掌握度 {Math.round(gap.current_mastery * 100)}%</small>
+                    </div>
+                    <p>{gap.suggestion}</p>
+                  </div>
+                  {gap.node_code && (
+                    <Link
+                      className="iv-action"
+                      to={
+                        '/tutor?' +
+                        new URLSearchParams({
+                          node_code: gap.node_code,
+                          question: `结合目标岗位「${report.target_role}」要求，请帮我系统攻克：${gap.node_name}`,
+                        })
+                      }
+                    >
+                      <BookOpen size={14} />去导师页攻克
+                    </Link>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
     )}
   </section>
 }
@@ -453,6 +835,12 @@ function LiveLobby({
 
     <ResumeParserPanel parsed={resume} />
 
+    <SkillGapPanel
+      defaultRole={track.title}
+      busyInterview={busy}
+      onTargetedStart={(targetRole, focusSubjects) => onStart(targetRole, focusSubjects, rounds)}
+    />
+
     {Boolean(startError) && <StudyFeedback tone="warning">{errorText(startError)}</StudyFeedback>}
 
     <section className="panel iv-setup">
@@ -544,6 +932,8 @@ function LiveTranscript({ turns }: { turns: PublicTurn[] }) {
 function LiveRoom({
   session,
   busy,
+  streamStage,
+  streamingQuestion,
   error,
   onAnswer,
   onFinishEarly,
@@ -551,6 +941,8 @@ function LiveRoom({
 }: {
   session: PublicSession
   busy: boolean
+  streamStage: StreamStageEvent | null
+  streamingQuestion: string
   error: unknown
   onAnswer: (answer: string) => void
   onFinishEarly: () => void
@@ -575,9 +967,19 @@ function LiveRoom({
     onAnswer(trimmed)
   }
 
+  const displayFollowup =
+    streamStage?.node === 'streaming_question' && typeof streamStage.is_followup === 'boolean'
+      ? streamStage.is_followup
+      : Boolean(pendingTurn?.is_followup)
+  const displayTurnIdx =
+    streamStage?.node === 'streaming_question' && streamStage.turn_index
+      ? streamStage.turn_index
+      : (pendingTurn?.turn_index ?? session.current_turn)
+  const displayQuestion = streamingQuestion || pendingTurn?.question || ''
+
   return <>
     <header className="page-heading">
-      <div><h1>模拟面试进行中</h1><p>当前第 {session.current_turn} / {session.max_turns} 个考点 · 文字作答</p></div>
+      <div><h1>模拟面试进行中</h1><p>当前第 {session.current_turn} / {session.max_turns} 个考点 · 文字 / 语音作答</p></div>
       <div className="iv-room-head-actions">
         <button type="button" className="btn" disabled={busy} onClick={onFinishEarly}>
           提前交卷并看报告
@@ -604,16 +1006,24 @@ function LiveRoom({
           </div>
         </div>
 
-        {pendingTurn && (
+        {streamStage && (
+          <div className="iv-stage-bar" role="status" aria-live="polite">
+            <LoaderCircle size={15} className="iv-voice-spin" />
+            <span className="iv-stage-node">{streamStage.node}</span>
+            <span>{streamStage.label}</span>
+          </div>
+        )}
+
+        {displayQuestion && (
           <div aria-live="polite" aria-atomic="true">
             <div className="iv-asked-by">
               <img src="/mentor.svg" width="46" height="46" alt="" />
               <strong>技术面试官</strong>
-              <span className={pendingTurn.is_followup ? 'followup' : ''}>
-                {pendingTurn.is_followup ? '深挖追问 · 不占轮数' : `考点 ${pendingTurn.turn_index} · 主问题`}
+              <span className={displayFollowup ? 'followup' : ''}>
+                {displayFollowup ? '深挖追问 · 不占轮数' : `考点 ${displayTurnIdx} · 主问题`}
               </span>
             </div>
-            <h2>{pendingTurn.question}</h2>
+            <h2>{displayQuestion}</h2>
           </div>
         )}
 
@@ -622,6 +1032,7 @@ function LiveRoom({
             <label htmlFor="iv-live-answer">你的回答 <span>{draft.length} / 4000</span></label>
             <VoiceAnswerControl
               disabled={busy}
+              questionHint={displayQuestion}
               onTranscribed={recognized => {
                 const prefix = draft.trimEnd()
                 const merged = (prefix ? `${prefix}\n${recognized}` : recognized).slice(0, 4000)
@@ -868,25 +1279,29 @@ function LiveInterviewWorkspace() {
     },
   })
 
+  const [streamStage, setStreamStage] = useState<StreamStageEvent | null>(null)
+  const [streamingQuestion, setStreamingQuestion] = useState('')
+
   const answerMutation = useMutation({
-    mutationFn: ({ id, answer }: { id: string; answer: string }) =>
-      api<PublicSession>(`/interviews/${id}/answer`, {
-        method: 'POST',
-        body: JSON.stringify({ answer }),
-      }),
-    onSuccess: updated => {
-      const latestTurn = updated.turns[updated.turns.length - 1]
-      const action =
-        updated.status === 'completed'
-          ? 'evaluate_answer -> generate_report'
-          : latestTurn?.is_followup
-            ? 'evaluate_answer -> ask_followup'
-            : 'evaluate_answer -> next_question'
-      saveTrace('提交面试回答', {
+    mutationFn: async ({ id, answer }: { id: string; answer: string }) => {
+      setStreamStage({ node: 'evaluate_answer', label: '正在提交并启动隐式评估…' })
+      setStreamingQuestion('')
+      return streamInterviewAnswer(id, answer, {
+        onStage: stage => {
+          setStreamStage(stage)
+          if (stage.node === 'streaming_question') setStreamingQuestion('')
+        },
+        onToken: chunk => setStreamingQuestion(prev => prev + chunk),
+      })
+    },
+    onSuccess: ({ session: updated, nodes }) => {
+      setStreamStage(null)
+      setStreamingQuestion('')
+      saveTrace('流式提交面试回答', {
         interview_id: updated.id,
         status: updated.status,
         progress: `${updated.current_turn} / ${updated.max_turns}`,
-        action,
+        action: nodes.length ? nodes.join(' -> ') : 'evaluate_answer',
       })
       queryClient.setQueryData(['interview', updated.id], updated)
       queryClient.invalidateQueries({ queryKey: ['interviews'] })
@@ -894,6 +1309,10 @@ function LiveInterviewWorkspace() {
         queryClient.invalidateQueries({ queryKey: ['mastery'] })
         queryClient.invalidateQueries({ queryKey: ['profile'] })
       }
+    },
+    onError: () => {
+      setStreamStage(null)
+      setStreamingQuestion('')
     },
   })
 
@@ -955,6 +1374,8 @@ function LiveInterviewWorkspace() {
       <LiveRoom
         session={activeSession}
         busy={answerMutation.isPending || finishMutation.isPending}
+        streamStage={streamStage}
+        streamingQuestion={streamingQuestion}
         error={answerMutation.error || finishMutation.error}
         onAnswer={answer => answerMutation.mutate({ id: activeSession.id, answer })}
         onFinishEarly={() => finishMutation.mutate(activeSession.id)}

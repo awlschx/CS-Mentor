@@ -1,9 +1,11 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
+from fastapi.responses import StreamingResponse
 
 from app.api.deps import CurrentUser, DbSession
+from app.core.rate_limit import RateLimit
 from app.schemas.interview import (
     InterviewAnswerRequest,
     InterviewReportRead,
@@ -31,6 +33,7 @@ router = APIRouter(prefix="/interviews", tags=["模拟面试 (Interview)"])
     "",
     response_model=InterviewSessionPublicRead,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[RateLimit("interview_ai")],
     summary="开启一场模拟面试（快照简历与薄弱点，生成首题并挂起等待作答）",
 )
 async def start_interview(
@@ -59,6 +62,7 @@ async def list_interviews(
 @router.post(
     "/transcribe",
     response_model=InterviewTranscriptionRead,
+    dependencies=[RateLimit("interview_asr")],
     summary="上传模拟面试口述音频并转写为文字（兼容 SenseVoice / Whisper）",
 )
 async def transcribe_voice_answer(
@@ -67,6 +71,10 @@ async def transcribe_voice_answer(
         UploadFile,
         File(description="浏览器录制的音频文件（webm / mp4 / wav / ogg，≤10MB）"),
     ],
+    question_hint: Annotated[
+        str | None,
+        Form(max_length=1000, description="当前面试题干（用于计算机术语同音纠错上下文对齐）"),
+    ] = None,
 ) -> InterviewTranscriptionRead:
     _ = current_user
     audio_bytes = await file.read(MAX_AUDIO_BYTES + 1)
@@ -75,6 +83,7 @@ async def transcribe_voice_answer(
             audio_bytes=audio_bytes,
             filename=file.filename,
             content_type=file.content_type,
+            question_hint=question_hint,
         )
     except AsrNotConfiguredError as exc:
         raise HTTPException(
@@ -113,6 +122,7 @@ async def get_interview(
 @router.post(
     "/{session_id}/answer",
     response_model=InterviewSessionPublicRead,
+    dependencies=[RateLimit("interview_ai")],
     summary="提交当前题目回答（自动隐式评分并路由至深挖追问、下一考点或末轮结场）",
 )
 async def submit_interview_answer(
@@ -134,8 +144,42 @@ async def submit_interview_answer(
 
 
 @router.post(
+    "/{session_id}/answer/stream",
+    dependencies=[RateLimit("interview_ai")],
+    summary="流式提交当前题目回答（SSE 实时推送 LangGraph 节点阶段、新追问逐字流与最终公开会话）",
+)
+async def submit_interview_answer_stream(
+    session_id: uuid.UUID,
+    payload: InterviewAnswerRequest,
+    current_user: CurrentUser,
+    session: DbSession,
+) -> StreamingResponse:
+    try:
+        event_stream = await InterviewService(session).prepare_answer_stream(
+            user_id=current_user.id,
+            session_id=session_id,
+            req=payload,
+        )
+    except InterviewNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except InterviewStateConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    return StreamingResponse(
+        event_stream,
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post(
     "/{session_id}/finish",
     response_model=InterviewReportRead,
+    dependencies=[RateLimit("interview_ai")],
     summary="主动提前结束进行中的模拟面试并立即生成多维复盘报告",
 )
 async def finish_interview_early(

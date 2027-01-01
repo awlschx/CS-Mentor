@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -297,6 +298,7 @@ async def test_interview_api_routes_contract_followup_completion_and_early_finis
             openapi = (await client.get("/openapi.json")).json()["paths"]
             assert "/api/v1/interviews" in openapi
             assert "/api/v1/interviews/{session_id}/answer" in openapi
+            assert "/api/v1/interviews/{session_id}/answer/stream" in openapi
             assert "/api/v1/interviews/{session_id}/finish" in openapi
             assert "/api/v1/interviews/{session_id}/report" in openapi
 
@@ -474,16 +476,17 @@ async def test_interview_api_routes_contract_followup_completion_and_early_finis
                 )
                 assert empty_audio_resp.status_code == 400
 
-                # 3) 配置 ASR_API_KEY 后，正常转发至 /audio/transcriptions 并返回识别文本
+                # 3) 配置 ASR_API_KEY 后，正常转发至 /audio/transcriptions、清洗控制标签并支持防作弊术语纠错
                 fake_httpx_resp = MagicMock()
                 fake_httpx_resp.raise_for_status.return_value = None
                 fake_httpx_resp.json.return_value = {
-                    "text": "InnoDB 快照读使用 ReadView 和 Undo Log 版本链，当前读使用 Next-Key Lock。"
+                    "text": "<|zh|><|NEUTRAL|><|Speech|>一诺db快照读使用read view和undo log解决换读"
                 }
                 fake_asr_http_client = AsyncMock()
                 fake_asr_http_client.__aenter__.return_value = fake_asr_http_client
                 fake_asr_http_client.post = AsyncMock(return_value=fake_httpx_resp)
 
+                # 3a) 无 LLM_API_KEY 时：自动剥离 SenseVoice 控制标签并原样返回
                 with (
                     patch.object(settings, "ASR_API_KEY", "sk-test-asr-key"),
                     patch(
@@ -504,8 +507,135 @@ async def test_interview_api_routes_contract_followup_completion_and_early_finis
                     )
                     assert ok_asr.status_code == 200
                     asr_body = ok_asr.json()
-                    assert "Next-Key Lock" in asr_body["text"]
+                    assert "<|zh|>" not in asr_body["text"]
+                    assert asr_body["post_corrected"] is False
+                    assert asr_body["raw_text"] is None
                     assert asr_body["model"] == settings.ASR_MODEL
                     assert asr_body["latency_ms"] >= 0.0
+
+                # 3b) 开启 LLM_API_KEY 并传入 question_hint：修正同音计算机术语且保留 raw_text
+                fake_corrector_llm = AsyncMock()
+                fake_corrector_llm.ainvoke = AsyncMock(
+                    return_value=MagicMock(
+                        content="InnoDB 快照读使用 ReadView 和 Undo Log 解决幻读。"
+                    )
+                )
+                with (
+                    patch.object(settings, "ASR_API_KEY", "sk-test-asr-key"),
+                    patch.object(settings, "LLM_API_KEY", "sk-test-llm-key"),
+                    patch(
+                        "app.services.asr_service.httpx.AsyncClient",
+                        return_value=fake_asr_http_client,
+                    ),
+                    patch(
+                        "app.services.asr_service.get_chat_model",
+                        return_value=fake_corrector_llm,
+                    ),
+                ):
+                    corrected_asr = await client.post(
+                        "/api/v1/interviews/transcribe",
+                        headers=headers,
+                        data={"question_hint": "请解释 InnoDB MVCC 如何处理快照读与幻读问题？"},
+                        files={
+                            "file": (
+                                "interview_voice.webm",
+                                b"\x1a\x45\xdf\xa3valid_opus_bytes",
+                                "audio/webm;codecs=opus",
+                            )
+                        },
+                    )
+                    assert corrected_asr.status_code == 200
+                    c_body = corrected_asr.json()
+                    assert c_body["post_corrected"] is True
+                    assert "InnoDB" in c_body["text"] and "幻读" in c_body["text"]
+                    assert c_body["raw_text"] == "一诺db快照读使用read view和undo log解决换读"
+
+                # 3c) 防作弊长度护栏：若大模型试图替考生扩写超过 1.35x 长度的答案，必须拒绝并回退原始转写
+                fake_cheating_llm = AsyncMock()
+                fake_cheating_llm.ainvoke = AsyncMock(
+                    return_value=MagicMock(
+                        content=(
+                            "InnoDB 快照读通过 MVCC 多版本并发控制生成 ReadView 一致性视图并遍历 Undo Log 版本链，"
+                            "而在当前读场景下配合 Next-Key Lock 临键锁锁住索引记录与间隙从而彻底阻断幻读。"
+                        )
+                    )
+                )
+                with (
+                    patch.object(settings, "ASR_API_KEY", "sk-test-asr-key"),
+                    patch.object(settings, "LLM_API_KEY", "sk-test-llm-key"),
+                    patch(
+                        "app.services.asr_service.httpx.AsyncClient",
+                        return_value=fake_asr_http_client,
+                    ),
+                    patch(
+                        "app.services.asr_service.get_chat_model",
+                        return_value=fake_cheating_llm,
+                    ),
+                ):
+                    guarded_asr = await client.post(
+                        "/api/v1/interviews/transcribe",
+                        headers=headers,
+                        data={"question_hint": "请解释 InnoDB MVCC 如何处理幻读？"},
+                        files={
+                            "file": (
+                                "interview_voice.webm",
+                                b"\x1a\x45\xdf\xa3valid_opus_bytes",
+                                "audio/webm;codecs=opus",
+                            )
+                        },
+                    )
+                    assert guarded_asr.status_code == 200
+                    g_body = guarded_asr.json()
+                    assert g_body["post_corrected"] is False
+                    assert g_body["text"] == "一诺db快照读使用read view和undo log解决换读"
+                    assert g_body["raw_text"] is None
+
+                # --- 场景 D：LangGraph 节点级 SSE 流式作答接口 (/answer/stream) ---
+                # 1) 对已完结会话发起流式作答：进流前前置校验直接返回 409 JSON
+                completed_stream = await client.post(
+                    f"/api/v1/interviews/{sid}/answer/stream",
+                    headers=headers,
+                    json={"answer": "向已结束面试流式提交"},
+                )
+                assert completed_stream.status_code == 409
+
+                # 2) 新开一场面试，通过 /answer/stream 提交部分回答 -> 依次收到 stage / token / done 且不泄露内部评分
+                start_s = await client.post(
+                    "/api/v1/interviews",
+                    headers=headers,
+                    json={"target_role": "Agent 开发工程师", "max_turns": 2},
+                )
+                sid_stream = start_s.json()["id"]
+                stream_resp = await client.post(
+                    f"/api/v1/interviews/{sid_stream}/answer/stream",
+                    headers=headers,
+                    json={"answer": "InnoDB 使用 ReadView 判断可见性。"},
+                )
+                assert stream_resp.status_code == 200
+                assert "text/event-stream" in stream_resp.headers["content-type"]
+
+                stage_nodes: list[str] = []
+                question_tokens: list[str] = []
+                done_session: dict[str, Any] | None = None
+                curr_event = ""
+                for line in stream_resp.text.splitlines():
+                    if line.startswith("event: "):
+                        curr_event = line[7:].strip()
+                    elif line.startswith("data: "):
+                        payload = json.loads(line[6:])
+                        if curr_event == "stage":
+                            stage_nodes.append(payload["node"])
+                            assert "score" not in payload and "scoring_rubric" not in payload
+                        elif curr_event == "token":
+                            question_tokens.append(payload["content"])
+                        elif curr_event == "done":
+                            done_session = payload["session"]
+
+                assert stage_nodes == ["evaluate_answer", "ask_followup", "streaming_question"]
+                assert "追问" in "".join(question_tokens)
+                assert done_session is not None
+                assert done_session["current_turn"] == 1
+                assert len(done_session["turns"]) == 2
+                assert done_session["turns"][1]["is_followup"] is True
     finally:
         app.dependency_overrides.clear()
